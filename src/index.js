@@ -1,14 +1,15 @@
 /**
- * Examino IT Agent — v0.2 (tai + miệng; Phoenix là bộ não)
+ * Examino IT Agent — bot Zalo (tai + miệng)
  *
  * - Đăng nhập Zalo bằng tài khoản phụ: lần đầu quét QR (qr.png), các lần sau
  *   tự đăng nhập lại bằng phiên đã lưu ở credentials.json.
  * - Chỉ ghi nhận tin nhắn trong các group ở config.json > allowedGroupIds.
- * - Mọi tin nhắn text đều ghi vào data/messages.jsonl kèm rawData (để trích dẫn
- *   khi trả lời) và keywordHint (gợi ý từ khóa, chỉ để tham khảo).
- * - Bot KHÔNG tự trả lời theo từ khóa nữa. Phoenix định kỳ đọc log, xét nội
- *   dung theo cả ngữ cảnh hội thoại, rồi ghi câu trả lời vào data/outbox.jsonl;
- *   tiến trình này canh outbox mỗi 5 giây và gửi thay (kèm trích dẫn).
+ * - Mọi tin nhắn text đều ghi vào data/messages.jsonl kèm rawData (để trích
+ *   dẫn khi trả lời) và keywordHint (gợi ý từ khóa, chỉ để tham khảo).
+ * - Bot không tự quyết định nội dung. Bộ não là DeepSeek Flash (brain/
+ *   classify.py): định kỳ đọc log, phân loại yêu cầu theo ngữ cảnh hội thoại,
+ *   rồi ghi câu trả lời vào data/outbox.jsonl; tiến trình này canh outbox mỗi
+ *   5 giây và gửi thay (kèm trích dẫn).
  * - Kết quả gửi ghi vào data/sent.jsonl.
  */
 import { Zalo, ThreadType } from "zca-js";
@@ -62,7 +63,7 @@ async function login() {
 const api = await login();
 const me = await api.fetchAccountInfo();
 console.log(`[login] Đang chạy với tài khoản: ${me?.profile?.displayName ?? "(không rõ tên)"}`);
-console.log("[mode] brainMode=phoenix — bot chỉ nghe + gửi thay, Phoenix xét nội dung qua outbox.");
+console.log("[mode] bot chỉ nghe + gửi thay; bộ não DeepSeek Flash quyết định nội dung qua outbox.");
 
 api.listener.on("message", (message) => {
   try {
