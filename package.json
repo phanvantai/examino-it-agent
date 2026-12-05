@@ -1,0 +1,14 @@
+{
+  "name": "examino-it-agent",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Examino IT Agent v0: lắng nghe group Zalo được chỉ định, ghi nhận tin nhắn, trả lời tiếp nhận với các tin dạng yêu cầu (báo lỗi, hỏi thêm thông tin, đề xuất chức năng).",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "zca-js": "^2.0.0"
+  }
+}

@@ -1,0 +1,5 @@
+node_modules/
+credentials.json
+data/
+qr.png
+service.log
