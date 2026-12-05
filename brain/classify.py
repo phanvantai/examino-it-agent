@@ -7,6 +7,11 @@ acknowledgement, then queues replies into the bot's outbox and records
 decisions. Escalations (bug / feature) are flagged in the decisions log
 for the future Claude Code tier.
 
+Flow rule (Tai, 2026-12-05): EVERY genuine request first gets an
+acknowledgement reply ("đã nhận thông tin, sẽ kiểm tra và báo lại").
+Only after the ack does stage-2 processing happen (classification,
+routing, escalation queue in data/escalations.jsonl).
+
 Runs from the Muse VM because the DeepSeek credential lives in the
 Secure Vault connector (custom.deepseek); the bot itself stays a dumb
 ears+mouth on the mini PC. State lives next to the bot's data:
@@ -51,11 +56,10 @@ Với mỗi yêu cầu, trả về một object JSON:
 - "action": "reply" hoặc "silent".
 - "draft": câu trả lời nếu action="reply".
 
-Quy tắc trả lời (rất quan trọng):
-- Chỉ reply khi tin thật sự cần phản hồi: báo lỗi, hỏi thông tin, xin chức năng. Tin xã giao, cảm ơn, hoặc tin bổ sung cho yêu cầu ĐÃ được xác nhận rồi thì "silent".
-- Tin bổ sung thông tin (type="info") cho yêu cầu đã tiếp nhận: chỉ xác nhận ngắn gọn ĐÚNG MỘT LẦN nếu chưa từng xác nhận phần bổ sung này; nếu đã xác nhận rồi thì "silent".
-- Draft phải NGẮN: tối đa 1-2 câu ngắn, khoảng 40 từ, giọng hỗ trợ, xưng "bên em". Xác nhận đúng vấn đề cụ thể người dùng nêu. Hỏi thêm tối đa MỘT thông tin quan trọng nhất còn thiếu (nếu thật cần).
-- TUYỆT ĐỐI không bịa thông tin sản phẩm (không khẳng định Examino có hay không có chức năng nào nếu không chắc) — khi không chắc, chỉ tiếp nhận và nói sẽ kiểm tra lại. Không hứa thời hạn cụ thể.
+Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
+- GIAI ĐOẠN 1 (ack): MỌI yêu cầu thật (bug, howto, feature, và cả tin bổ sung type="info") đều được trả lời xác nhận tiếp nhận. Chỉ tin xã giao/cảm ơn/chào hỏi (type="other") mới "silent".
+- Draft của giai đoạn 1 chỉ làm ĐÚNG một việc: xác nhận đã nhận được thông tin, nêu lại đúng vấn đề cụ thể người dùng nói, và cho biết bên em sẽ kiểm tra rồi báo lại. KHÔNG trả lời chuyên môn, KHÔNG hỏi thêm thông tin, KHÔNG bịa thông tin sản phẩm, KHÔNG hứa thời hạn cụ thể ở bước này — mọi xử lý nội dung thuộc giai đoạn 2 phía sau.
+- Draft phải NGẮN: tối đa 1-2 câu ngắn, khoảng 40 từ, giọng hỗ trợ, xưng "bên em". Ví dụ đạt chuẩn: "Bên em đã nhận được thông tin về lỗi điểm danh lớp IELTS 11 K2 ạ. Bên em sẽ kiểm tra và báo lại mình sớm nhất."
 
 Chỉ trả về một mảng JSON các object, không thêm chữ nào khác."""
 
@@ -185,13 +189,28 @@ def main():
     decisions, usage, raw_text = deepseek_decide(context_text, sent_text, new_text)
     by_id = {msg_id(m): m for m in new_msgs}
 
+    previously_answered = set(answered)
     outbox_lines = []
     decision_rows = []
+    escalation_lines = []
     for d in decisions:
         row = dict(d)
         row["usage"] = usage
         decision_rows.append(row)
+        if d.get("escalate"):
+            src = by_id.get(str(d.get("cliMsgId"))) or (new_msgs[-1] if new_msgs else {})
+            escalation_lines.append(json.dumps({
+                "cliMsgId": d.get("cliMsgId"),
+                "type": d.get("type"),
+                "summary": d.get("summary"),
+                "urgency": d.get("urgency"),
+                "groupId": src.get("groupId"),
+                "status": "queued",
+            }, ensure_ascii=False))
         if d.get("action") == "reply" and d.get("draft"):
+            if str(d.get("cliMsgId")) in previously_answered:
+                row["skipped"] = "already answered earlier"
+                continue
             target = by_id.get(str(d.get("cliMsgId")))
             if target is None:
                 row["error"] = "cliMsgId not in new messages"
@@ -220,6 +239,11 @@ def main():
         ssh_append(
             f"{REMOTE_DIR}/data/flash-decisions.jsonl",
             "\n".join(json.dumps(r, ensure_ascii=False) for r in decision_rows) + "\n",
+        )
+    if escalation_lines:
+        ssh_append(
+            f"{REMOTE_DIR}/data/escalations.jsonl",
+            "\n".join(escalation_lines) + "\n",
         )
     state["processedLines"] = len(messages)
     state["answered"] = sorted(answered)
