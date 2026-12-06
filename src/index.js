@@ -71,9 +71,9 @@ api.listener.on("message", (message) => {
     if (message.type !== ThreadType.Group) return;
 
     const groupId = String(message.threadId);
-    const allowed =
-      config.allowedGroupIds.length === 0 ||
-      config.allowedGroupIds.map(String).includes(groupId);
+    // Danh sách rỗng = không nghe group nào. Bot hỗ trợ chỉ được nghe
+    // đúng các group Tai đã cho phép — không bao giờ mặc định nghe tất cả.
+    const allowed = config.allowedGroupIds.map(String).includes(groupId);
     if (!allowed) return;
 
     const content =
