@@ -3,7 +3,10 @@
  *
  * - Đăng nhập Zalo bằng tài khoản phụ: lần đầu quét QR (qr.png), các lần sau
  *   tự đăng nhập lại bằng phiên đã lưu ở credentials.json.
- * - Chỉ ghi nhận tin nhắn trong các group ở config.json > allowedGroupIds.
+ * - Chỉ ghi nhận tin nhắn trong các group đã đăng ký ở config/centers.json
+ *   (trung tâm enabled + có zaloGroupId). File này là registry dùng chung:
+ *   thêm trung tâm = thêm một entry; thông tin đăng nhập Examino của từng
+ *   trung tâm nằm riêng ở .secrets/centers.env (không vào git).
  * - Mọi tin nhắn text đều ghi vào data/messages.jsonl kèm rawData (để trích
  *   dẫn khi trả lời) và keywordHint (gợi ý từ khóa, chỉ để tham khảo).
  * - Bot không tự quyết định nội dung. Bộ não là DeepSeek Flash (brain/
@@ -19,6 +22,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CONFIG_PATH = path.join(ROOT, "config.json");
+const CENTERS_PATH = path.join(ROOT, "config", "centers.json");
 const CREDENTIALS_PATH = path.join(ROOT, "credentials.json");
 const QR_PATH = path.join(ROOT, "qr.png");
 const DATA_DIR = path.join(ROOT, "data");
@@ -29,6 +33,26 @@ const SENT_PATH = path.join(DATA_DIR, "sent.jsonl");
 
 const config = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8"));
 fs.mkdirSync(DATA_DIR, { recursive: true });
+
+/**
+ * Đọc registry trung tâm và trả về Map groupId -> slug của các trung tâm
+ * đang enabled. Đọc lại mỗi tin nhắn để thêm/bớt trung tâm không cần
+ * restart bot. File lỗi hoặc thiếu = Map rỗng = không nghe group nào.
+ */
+function loadCenterGroups() {
+  try {
+    const registry = JSON.parse(fs.readFileSync(CENTERS_PATH, "utf-8"));
+    const map = new Map();
+    for (const center of registry.centers ?? []) {
+      if (center.enabled && center.zaloGroupId) {
+        map.set(String(center.zaloGroupId), center.slug);
+      }
+    }
+    return map;
+  } catch {
+    return new Map();
+  }
+}
 
 function keywordHint(content) {
   if (!content) return false;
@@ -71,16 +95,17 @@ api.listener.on("message", (message) => {
     if (message.type !== ThreadType.Group) return;
 
     const groupId = String(message.threadId);
-    // Danh sách rỗng = không nghe group nào. Bot hỗ trợ chỉ được nghe
-    // đúng các group Tai đã cho phép — không bao giờ mặc định nghe tất cả.
-    const allowed = config.allowedGroupIds.map(String).includes(groupId);
-    if (!allowed) return;
+    // Chỉ nghe group của trung tâm đã đăng ký trong config/centers.json.
+    // Không có entry khớp = bỏ qua — không bao giờ mặc định nghe tất cả.
+    const centerSlug = loadCenterGroups().get(groupId);
+    if (!centerSlug) return;
 
     const content =
       typeof message.data?.content === "string" ? message.data.content : "";
     const record = {
       time: new Date().toISOString(),
       groupId,
+      center: centerSlug,
       senderId: String(message.data?.uidFrom ?? ""),
       senderName: message.data?.dName ?? "",
       content,
@@ -155,4 +180,10 @@ setInterval(() => {
 }, 5000);
 
 api.listener.start();
-console.log("[ready] Đang lắng nghe tin nhắn group...");
+const initialGroups = loadCenterGroups();
+console.log(
+  `[ready] Đang lắng nghe tin nhắn group... (${initialGroups.size} group đã đăng ký: ${
+    [...initialGroups.values()].join(", ") || "chưa có"
+  })`
+);
+
