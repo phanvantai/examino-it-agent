@@ -19,6 +19,10 @@ Ops (v1 — mirror each center's allowedActions in config/centers.json):
                         — for students WITHOUT an email: creates the
                         account directly and places it into a class;
                         the student logs in with a student code.
+  create_student        params: name, email (optional)
+                        — directory student, name only (POST /api/students,
+                        Examino v0.31.483+): no invitation, no placement,
+                        no billing; logs in with a student code.
   update_member         params: newName + (memberId | targetName)
   find_member           params: name            (read-only helper)
 
@@ -170,6 +174,11 @@ class ExaminoClient:
         )
         return status, result
 
+    def create_student(self, name, email=None):
+        payload = {"name": name, "email": email or None, "profileValues": {}}
+        status, result = self._call("POST", "/api/students", payload=payload)
+        return status, result
+
     def view_url(self, account_type, user_id):
         if not user_id:
             return None
@@ -272,6 +281,21 @@ def main():
                 "classId": class_id,
                 "className": class_name,
                 "invitation": result.get("invitation"),
+                "viewUrl": client.view_url("STUDENT", student_id),
+            }, ensure_ascii=False))
+        elif op == "create_student":
+            name = params.get("name")
+            if not name:
+                fail("create_student needs params.name")
+            status, result = client.create_student(name, params.get("email"))
+            student_id = result.get("studentUserId")
+            print(json.dumps({
+                "ok": True,
+                "status": status,
+                "studentUserId": student_id,
+                "name": result.get("name") or name,
+                "email": result.get("email"),
+                "studentCode": result.get("studentCode"),
                 "viewUrl": client.view_url("STUDENT", student_id),
             }, ensure_ascii=False))
         elif op == "update_member":

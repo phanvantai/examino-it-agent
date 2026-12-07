@@ -5,7 +5,8 @@
         "invite_student",
         "invite_teacher",
         "update_member",
-        "create_student_in_class"
+        "create_student_in_class",
+        "create_student"
       ],
       "baseUrl": "https://demo.examino.vn",
       "enabled": true,
@@ -19,7 +20,8 @@
         "invite_student",
         "invite_teacher",
         "update_member",
-        "create_student_in_class"
+        "create_student_in_class",
+        "create_student"
       ],
       "baseUrl": "https://bluesky.edu.vn",
       "enabled": true,
