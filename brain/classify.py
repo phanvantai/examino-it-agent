@@ -85,15 +85,16 @@ Với mỗi yêu cầu, trả về một object JSON:
 - "draft": câu trả lời nếu action="reply".
 
 Riêng với type="action", thêm các trường:
-- "op": "invite_student" (mời/tạo tài khoản học viên), "invite_teacher" (mời giáo viên), "update_member" (sửa thông tin thành viên, hiện hỗ trợ sửa tên).
-- "params": thông tin trích xuất được từ tin nhắn. invite: {"name": họ tên, "email": email}; update_member: {"targetName": tên hiện tại đang sai, "newName": tên đúng cần sửa thành}. Trường nào không có trong tin nhắn thì bỏ qua, không bịa.
-- "missing": mảng các trường bắt buộc còn thiếu. invite bắt buộc có name và email hợp lệ; update_member bắt buộc có targetName và newName. Đủ hết thì để mảng rỗng.
+- "op": "invite_student" (tạo tài khoản học viên BẰNG email — hệ thống gửi lời mời để học viên đặt mật khẩu), "create_student_in_class" (tạo học viên KHÔNG có email — tạo trực tiếp và xếp vào một lớp, học viên đăng nhập bằng mã học sinh), "invite_teacher" (mời giáo viên, luôn cần email), "update_member" (sửa thông tin thành viên, hiện hỗ trợ sửa tên).
+- "params": thông tin trích xuất được từ tin nhắn. invite_student/invite_teacher: {"name": họ tên, "email": email}; create_student_in_class: {"name": họ tên, "className": tên lớp}; update_member: {"targetName": tên hiện tại đang sai, "newName": tên đúng cần sửa thành}. Trường nào không có trong tin nhắn thì bỏ qua, không bịa.
+- "missing": mảng các trường bắt buộc còn thiếu. invite_student bắt buộc có name và email hợp lệ; create_student_in_class bắt buộc có name và className; invite_teacher bắt buộc có name và email; update_member bắt buộc có targetName và newName. Đủ hết thì để mảng rỗng.
+- Cách chọn op khi tạo học viên: có email → "invite_student". Nói rõ không có email, hoặc chỉ cho tên lớp → "create_student_in_class". Chưa rõ có email hay không và cũng chưa cho tên lớp → chọn "invite_student", để missing gồm "email hoặc className", và draft hỏi lại: học viên có email không ạ; nếu không có thì cho em xin tên lớp để em tạo và xếp vào lớp luôn.
 - "sensitive": true nếu yêu cầu đụng tới xoá dữ liệu, gộp tài khoản, học phí hoặc tiền. Khi sensitive=true thì đặt luôn "escalate": true — các việc này không thực hiện qua group.
 
 Quy tắc draft riêng cho type="action":
 - Nếu sensitive=true: draft là câu xác nhận tiếp nhận như giai đoạn 1 thông thường.
 - Nếu còn thiếu thông tin (missing không rỗng): draft hỏi lại đúng phần còn thiếu, ngắn gọn lịch sự (đây là ngoại lệ duy nhất được hỏi thêm ở giai đoạn 1). Ví dụ: "Dạ để mời học viên, em cần thêm địa chỉ email của học viên ạ. Mình cho em xin email nhé."
-- Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
+- Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." Với create_student_in_class: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A (không dùng email, đăng nhập bằng mã học sinh) và xếp vào lớp IELTS K2. Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
 
 Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
 - GIAI ĐOẠN 1 (ack): MỌI yêu cầu thật (bug, howto, feature, và cả tin bổ sung type="info") đều được trả lời xác nhận tiếp nhận. Chỉ tin xã giao/cảm ơn/chào hỏi (type="other") mới "silent".
@@ -320,22 +321,31 @@ def action_result_message(pending, result):
             "Dạ em vừa thực hiện yêu cầu nhưng chưa thành công ạ. "
             "Bên em đã ghi nhận để kiểm tra lại và sẽ báo lại mình sớm nhất."
         )
+    link = result.get("viewUrl")
+    suffix = f"\nMình xem chi tiết tại: {link}" if link else ""
     if pending.get("op") == "invite_student":
         return (
             f"Dạ em đã gửi lời mời cho học viên {params.get('name')} "
             f"({params.get('email')}) rồi ạ. Học viên sẽ nhận được email mời "
-            "để đặt mật khẩu và đăng nhập ạ."
+            f"để đặt mật khẩu và đăng nhập ạ.{suffix}"
         )
     if pending.get("op") == "invite_teacher":
         return (
             f"Dạ em đã gửi lời mời cho giáo viên {params.get('name')} "
             f"({params.get('email')}) rồi ạ. Giáo viên sẽ nhận được email mời "
-            "để đặt mật khẩu và đăng nhập ạ."
+            f"để đặt mật khẩu và đăng nhập ạ.{suffix}"
+        )
+    if pending.get("op") == "create_student_in_class":
+        return (
+            f"Dạ em đã tạo học viên {params.get('name')} và xếp vào lớp "
+            f"{result.get('className') or params.get('className')} rồi ạ. "
+            f"Học viên đăng nhập bằng mã học sinh, mình xem mã trong hồ sơ "
+            f"học viên ạ.{suffix}"
         )
     if pending.get("op") == "update_member":
         return (
             f"Dạ em đã sửa tên từ \"{result.get('before')}\" thành "
-            f"\"{result.get('after')}\" rồi ạ."
+            f"\"{result.get('after')}\" rồi ạ.{suffix}"
         )
     return "Dạ em đã thực hiện xong yêu cầu của mình rồi ạ."
 

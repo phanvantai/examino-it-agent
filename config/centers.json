@@ -4,7 +4,8 @@
       "allowedActions": [
         "invite_student",
         "invite_teacher",
-        "update_member"
+        "update_member",
+        "create_student_in_class"
       ],
       "baseUrl": "https://demo.examino.vn",
       "enabled": true,
@@ -17,7 +18,8 @@
       "allowedActions": [
         "invite_student",
         "invite_teacher",
-        "update_member"
+        "update_member",
+        "create_student_in_class"
       ],
       "baseUrl": "https://bluesky.edu.vn",
       "enabled": true,

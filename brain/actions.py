@@ -12,10 +12,20 @@ Usage:
   {"op": "invite_student", "params": {"name": "...", "email": "..."}}
 
 Ops (v1 — mirror each center's allowedActions in config/centers.json):
-  invite_student  params: name, email
-  invite_teacher  params: name, email
-  update_member   params: newName + (memberId | targetName)
-  find_member     params: name            (read-only helper)
+  invite_student        params: name, email
+  invite_teacher        params: name, email
+  create_student_in_class
+                        params: name, className | classId, email (optional)
+                        — for students WITHOUT an email: creates the
+                        account directly and places it into a class;
+                        the student logs in with a student code.
+  update_member         params: newName + (memberId | targetName)
+  find_member           params: name            (read-only helper)
+
+Successful results carry a "viewUrl" (the record's page in the center's
+Examino workspace) so the bot can link straight to it. The invite
+acceptance URL/token from the invite response is NEVER propagated —
+it is a credential for the invitee only.
 
 Output: one JSON object on stdout, {"ok": true, ...} on success or
 {"ok": false, "error": "..."} on failure; exit code mirrors "ok".
@@ -130,13 +140,52 @@ class ExaminoClient:
         status, result = self._call("POST", "/api/members/invite", payload=payload)
         return status, result
 
+    def list_classes(self):
+        _, data = self._call("GET", "/api/classroom/classes")
+        return data if isinstance(data, list) else data.get("data", [])
+
+    def find_class(self, name):
+        query = normalize(name)
+        matches = []
+        for klass in self.list_classes():
+            candidate = normalize(klass.get("name"))
+            if query and (query in candidate or candidate in query):
+                matches.append({
+                    "id": klass.get("id"),
+                    "name": klass.get("name"),
+                    "status": klass.get("status"),
+                })
+        return matches
+
+    def create_student_in_class(self, class_id, name, email=None):
+        payload = {
+            "name": name,
+            "email": email or None,
+            "profileValues": {},
+            "sendInvitation": bool(email),
+        }
+        status, result = self._call(
+            "POST", f"/api/classroom/classes/{class_id}/students/new",
+            payload=payload,
+        )
+        return status, result
+
+    def view_url(self, account_type, user_id):
+        if not user_id:
+            return None
+        section = "staff" if account_type == "STAFF" else "students"
+        return f"{self.base}/workspace/{section}/{user_id}"
+
     def rename_member(self, member_id, new_name):
         _, before = self._call("GET", f"/api/members/{member_id}")
         before_name = before.get("name") or (before.get("user") or {}).get("name")
+        account_type = before.get("accountType") or (before.get("user") or {}).get(
+            "accountType"
+        )
         _, after = self._call(
             "PATCH", f"/api/members/{member_id}", payload={"name": new_name}
         )
-        return before_name, after.get("name") or new_name
+        return before_name, after.get("name") or new_name, account_type
 
 
 def main():
@@ -186,19 +235,44 @@ def main():
                 fail("invite needs params.name and params.email")
             account_type = "STUDENT" if op == "invite_student" else "STAFF"
             status, result = client.invite(name, email, account_type)
+            member = result.get("member") or {}
             print(json.dumps({
                 "ok": True,
                 "status": status,
+                "memberId": member.get("id"),
                 "invited": {
-                    "name": name,
-                    "email": email,
+                    "name": member.get("name") or name,
+                    "email": member.get("email") or email,
                     "accountType": account_type,
                 },
-                "result": {
-                    k: result.get(k)
-                    for k in ("id", "email", "inviteSentAt", "status")
-                    if isinstance(result, dict) and k in result
-                },
+                "delivery": (result.get("delivery") or {}).get("status"),
+                "viewUrl": client.view_url(account_type, member.get("id")),
+            }, ensure_ascii=False))
+        elif op == "create_student_in_class":
+            name = params.get("name")
+            if not name:
+                fail("create_student_in_class needs params.name")
+            class_id = params.get("classId")
+            class_name = params.get("className")
+            if not class_id:
+                matches = client.find_class(class_name or "")
+                if not matches:
+                    fail("class not found", className=class_name)
+                if len(matches) > 1:
+                    fail("ambiguous class name", candidates=matches)
+                class_id, class_name = matches[0]["id"], matches[0]["name"]
+            status, result = client.create_student_in_class(
+                class_id, name, params.get("email")
+            )
+            student_id = result.get("studentUserId")
+            print(json.dumps({
+                "ok": True,
+                "status": status,
+                "studentUserId": student_id,
+                "classId": class_id,
+                "className": class_name,
+                "invitation": result.get("invitation"),
+                "viewUrl": client.view_url("STUDENT", student_id),
             }, ensure_ascii=False))
         elif op == "update_member":
             new_name = params.get("newName")
@@ -212,12 +286,13 @@ def main():
                 if len(matches) > 1:
                     fail("ambiguous member name", candidates=matches)
                 member_id = matches[0]["id"]
-            before, after = client.rename_member(member_id, new_name)
+            before, after, account_type = client.rename_member(member_id, new_name)
             print(json.dumps({
                 "ok": True,
                 "memberId": member_id,
                 "before": before,
                 "after": after,
+                "viewUrl": client.view_url(account_type, member_id),
             }, ensure_ascii=False))
         else:
             fail(f"unknown op: {op}")
