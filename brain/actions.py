@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Examino IT Agent — help desk action executor.
+
+Runs ON the mini PC next to the bot, because the Examino credentials
+(.secrets/centers.env) live there and never leave it. The tier-1 brain
+(classify.py, on the Muse VM) invokes this over SSH only AFTER the
+requester has confirmed the action in the group chat (safe actions) or
+Tai has approved it (sensitive actions).
+
+Usage:
+  actions.py --center <slug>          # JSON spec on stdin
+  {"op": "invite_student", "params": {"name": "...", "email": "..."}}
+
+Ops (v1 — mirror each center's allowedActions in config/centers.json):
+  invite_student  params: name, email
+  invite_teacher  params: name, email
+  update_member   params: newName + (memberId | targetName)
+  find_member     params: name            (read-only helper)
+
+Output: one JSON object on stdout, {"ok": true, ...} on success or
+{"ok": false, "error": "..."} on failure; exit code mirrors "ok".
+Credentials and tokens are never printed.
+"""
+import argparse
+import configparser
+import http.cookiejar
+import json
+import sys
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REGISTRY_PATH = ROOT / "config" / "centers.json"
+SECRETS_PATH = ROOT / ".secrets" / "centers.env"
+
+
+def fail(error, **extra):
+    print(json.dumps({"ok": False, "error": error, **extra}, ensure_ascii=False))
+    sys.exit(1)
+
+
+def normalize(text):
+    """Lowercase + strip Vietnamese diacritics, for fuzzy name matching."""
+    decomposed = unicodedata.normalize("NFD", text or "")
+    stripped = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    return " ".join(stripped.lower().replace("đ", "d").split())
+
+
+class ExaminoClient:
+    def __init__(self, base_url, email, password):
+        self.base = base_url.rstrip("/")
+        self.email = email
+        self.password = password
+        jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(jar)
+        )
+
+    def _call(self, method, path, form=None, payload=None):
+        data = None
+        headers = {}
+        if form is not None:
+            data = urllib.parse.urlencode(form).encode()
+        elif payload is not None:
+            data = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            self.base + path, data=data, headers=headers, method=method
+        )
+        try:
+            with self.opener.open(request, timeout=30) as response:
+                body = response.read().decode("utf-8", "replace")
+                try:
+                    return response.status, json.loads(body) if body.strip() else {}
+                except json.JSONDecodeError:
+                    # e.g. the Auth.js callback answers with a redirect page;
+                    # callers verify results through the session endpoint.
+                    return response.status, {}
+        except urllib.error.HTTPError as error:
+            body = error.read().decode("utf-8", "replace")
+            try:
+                parsed = json.loads(body)
+            except json.JSONDecodeError:
+                parsed = {}
+            message = parsed.get("error") or f"HTTP {error.code}"
+            raise RuntimeError(message) from error
+
+    def login(self):
+        _, csrf = self._call("GET", "/api/auth/csrf")
+        self._call("POST", "/api/auth/callback/credentials", form={
+            "csrfToken": csrf["csrfToken"],
+            "loginInput": self.email,
+            "password": self.password,
+            "json": "true",
+        })
+        _, session = self._call("GET", "/api/auth/session")
+        if not session or not session.get("user"):
+            raise RuntimeError("login failed (no session)")
+
+    def list_members(self):
+        members, page = [], 1
+        while True:
+            _, data = self._call("GET", f"/api/members?page={page}&pageSize=100")
+            members.extend(data.get("data", []))
+            if page >= data.get("totalPages", 1):
+                return members
+            page += 1
+
+    def find_member(self, name):
+        query = normalize(name)
+        matches = []
+        for member in self.list_members():
+            candidate = normalize(member.get("name"))
+            if query and (query in candidate or candidate in query):
+                matches.append({
+                    "id": member.get("id"),
+                    "name": member.get("name"),
+                    "email": member.get("email"),
+                    "accountType": member.get("accountType"),
+                    "status": member.get("status"),
+                })
+        return matches
+
+    def invite(self, name, email, account_type):
+        payload = {"name": name, "email": email, "accountType": account_type}
+        payload["staffRoles"] = ["TEACHER"] if account_type == "STAFF" else []
+        status, result = self._call("POST", "/api/members/invite", payload=payload)
+        return status, result
+
+    def rename_member(self, member_id, new_name):
+        _, before = self._call("GET", f"/api/members/{member_id}")
+        before_name = before.get("name") or (before.get("user") or {}).get("name")
+        _, after = self._call(
+            "PATCH", f"/api/members/{member_id}", payload={"name": new_name}
+        )
+        return before_name, after.get("name") or new_name
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--center", required=True, help="center slug")
+    args = parser.parse_args()
+
+    try:
+        spec = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        fail("invalid JSON spec on stdin")
+    op = spec.get("op")
+    params = spec.get("params") or {}
+
+    registry = json.loads(REGISTRY_PATH.read_text("utf-8"))
+    center = next(
+        (c for c in registry.get("centers", []) if c.get("slug") == args.center),
+        None,
+    )
+    if not center:
+        fail(f"unknown center: {args.center}")
+    if not center.get("enabled"):
+        fail(f"center disabled: {args.center}")
+    if not center.get("baseUrl"):
+        fail(f"center has no baseUrl: {args.center}")
+
+    secrets = configparser.RawConfigParser()
+    secrets.read(SECRETS_PATH)
+    if not secrets.has_section(args.center):
+        fail(f"no credentials for center: {args.center}")
+
+    client = ExaminoClient(
+        center["baseUrl"],
+        secrets.get(args.center, "email"),
+        secrets.get(args.center, "password"),
+    )
+    try:
+        client.login()
+        if op == "find_member":
+            print(json.dumps(
+                {"ok": True, "matches": client.find_member(params.get("name", ""))},
+                ensure_ascii=False,
+            ))
+        elif op in ("invite_student", "invite_teacher"):
+            name, email = params.get("name"), params.get("email")
+            if not name or not email:
+                fail("invite needs params.name and params.email")
+            account_type = "STUDENT" if op == "invite_student" else "STAFF"
+            status, result = client.invite(name, email, account_type)
+            print(json.dumps({
+                "ok": True,
+                "status": status,
+                "invited": {
+                    "name": name,
+                    "email": email,
+                    "accountType": account_type,
+                },
+                "result": {
+                    k: result.get(k)
+                    for k in ("id", "email", "inviteSentAt", "status")
+                    if isinstance(result, dict) and k in result
+                },
+            }, ensure_ascii=False))
+        elif op == "update_member":
+            new_name = params.get("newName")
+            if not new_name:
+                fail("update_member needs params.newName")
+            member_id = params.get("memberId")
+            if not member_id:
+                matches = client.find_member(params.get("targetName", ""))
+                if not matches:
+                    fail("member not found", targetName=params.get("targetName"))
+                if len(matches) > 1:
+                    fail("ambiguous member name", candidates=matches)
+                member_id = matches[0]["id"]
+            before, after = client.rename_member(member_id, new_name)
+            print(json.dumps({
+                "ok": True,
+                "memberId": member_id,
+                "before": before,
+                "after": after,
+            }, ensure_ascii=False))
+        else:
+            fail(f"unknown op: {op}")
+    except RuntimeError as error:
+        fail(str(error))
+
+
+if __name__ == "__main__":
+    main()

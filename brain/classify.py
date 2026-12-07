@@ -12,12 +12,23 @@ acknowledgement reply ("đã nhận thông tin, sẽ kiểm tra và báo lại")
 Only after the ack does stage-2 processing happen (classification,
 routing, escalation queue in data/escalations.jsonl).
 
+Help desk actions (Tai, 2026-12-07): a request can also be a data
+operation for a center (invite a student/teacher, fix a member's name).
+Safe actions follow a confirm-first flow: Flash extracts the params,
+the bot restates the operation in the group, and only when the SAME
+requester confirms does this script execute it via brain/actions.py on
+the mini PC (which calls the center's Examino API). Sensitive actions
+(delete/merge/billing) never run through the group — they escalate to
+Tai like bugs/features. Executed actions are reported back to Tai.
+
 Runs from the Muse VM because the DeepSeek credential lives in the
 Secure Vault connector (custom.deepseek); the bot itself stays a dumb
 ears+mouth on the mini PC. State lives next to the bot's data:
   data/flash-state.json      {processedLines, answered: [cliMsgId]}
   data/flash-decisions.jsonl one JSON object per decision
   data/escalations.jsonl     one JSON object per escalated request
+  data/action-state.json     {pending: [actions awaiting confirmation]}
+  data/action-log.jsonl      one JSON object per executed/cancelled action
 
 Usage:
   classify.py [--dry-run]
@@ -54,6 +65,10 @@ OUTBOX_PATH = f"{REMOTE_DIR}/data/outbox.jsonl"
 STATE_PATH = f"{REMOTE_DIR}/data/flash-state.json"
 DECISIONS_PATH = f"{REMOTE_DIR}/data/flash-decisions.jsonl"
 ESCALATIONS_PATH = f"{REMOTE_DIR}/data/escalations.jsonl"
+ACTION_STATE_PATH = f"{REMOTE_DIR}/data/action-state.json"
+ACTION_LOG_PATH = f"{REMOTE_DIR}/data/action-log.jsonl"
+CENTERS_PATH = f"{REMOTE_DIR}/config/centers.json"
+ACTIONS_SCRIPT = f"cd {REMOTE_DIR} && python3 brain/actions.py"
 
 CONTEXT_MESSAGES = 15   # earlier messages included as conversation context
 RECENT_SENT = 10        # bot replies included so follow-ups are recognised
@@ -62,12 +77,23 @@ SYSTEM_PROMPT = """Bạn là bộ phận hỗ trợ (IT support) của nền t�
 
 Với mỗi yêu cầu, trả về một object JSON:
 - "cliMsgId": id của tin nhắn CUỐI CÙNG thuộc yêu cầu đó (để trích dẫn khi trả lời).
-- "type": "bug" (báo lỗi/sự cố), "howto" (hỏi cách dùng), "feature" (xin/đề xuất chức năng), "info" (bổ sung thông tin cho yêu cầu đã được tiếp nhận trước đó), "other" (xã giao, không cần xử lý).
+- "type": "bug" (báo lỗi/sự cố), "howto" (hỏi cách dùng), "feature" (xin/đề xuất chức năng), "info" (bổ sung thông tin cho yêu cầu đã được tiếp nhận trước đó), "action" (yêu cầu thao tác dữ liệu trên hệ thống Examino: tạo/mời tài khoản học viên hoặc giáo viên, sửa thông tin thành viên), "other" (xã giao, không cần xử lý).
 - "summary": tóm tắt yêu cầu trong 1 câu tiếng Việt.
 - "urgency": "low" | "normal" | "high" (high = ảnh hưởng vận hành ngay, nhiều người bị).
 - "escalate": true nếu là bug hoặc feature (cần kỹ thuật xử lý), ngược lại false.
 - "action": "reply" hoặc "silent".
 - "draft": câu trả lời nếu action="reply".
+
+Riêng với type="action", thêm các trường:
+- "op": "invite_student" (mời/tạo tài khoản học viên), "invite_teacher" (mời giáo viên), "update_member" (sửa thông tin thành viên, hiện hỗ trợ sửa tên).
+- "params": thông tin trích xuất được từ tin nhắn. invite: {"name": họ tên, "email": email}; update_member: {"targetName": tên hiện tại đang sai, "newName": tên đúng cần sửa thành}. Trường nào không có trong tin nhắn thì bỏ qua, không bịa.
+- "missing": mảng các trường bắt buộc còn thiếu. invite bắt buộc có name và email hợp lệ; update_member bắt buộc có targetName và newName. Đủ hết thì để mảng rỗng.
+- "sensitive": true nếu yêu cầu đụng tới xoá dữ liệu, gộp tài khoản, học phí hoặc tiền. Khi sensitive=true thì đặt luôn "escalate": true — các việc này không thực hiện qua group.
+
+Quy tắc draft riêng cho type="action":
+- Nếu sensitive=true: draft là câu xác nhận tiếp nhận như giai đoạn 1 thông thường.
+- Nếu còn thiếu thông tin (missing không rỗng): draft hỏi lại đúng phần còn thiếu, ngắn gọn lịch sự (đây là ngoại lệ duy nhất được hỏi thêm ở giai đoạn 1). Ví dụ: "Dạ để mời học viên, em cần thêm địa chỉ email của học viên ạ. Mình cho em xin email nhé."
+- Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
 
 Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
 - GIAI ĐOẠN 1 (ack): MỌI yêu cầu thật (bug, howto, feature, và cả tin bổ sung type="info") đều được trả lời xác nhận tiếp nhận. Chỉ tin xã giao/cảm ơn/chào hỏi (type="other") mới "silent".
@@ -90,6 +116,16 @@ class Remote:
         if result.returncode != 0:
             raise SystemExit(f"ssh failed ({command[:40]}...): {result.stderr[:300]}")
         return result.stdout
+
+    def run_tolerant(self, command, stdin=""):
+        """Like run(), but returns (returncode, stdout, stderr) instead of
+        aborting — used for the action executor, whose failures must be
+        reported to the group, not crash the whole classification run."""
+        result = subprocess.run(
+            SSH_COMMAND + [command],
+            input=stdin, capture_output=True, text=True, timeout=120,
+        )
+        return result.returncode, result.stdout, result.stderr
 
     def read(self, path):
         return self.run(f"cat {path} 2>/dev/null || true")
@@ -217,17 +253,171 @@ def ask_deepseek(context, sent, new_messages):
             )
 
 
+# --- Help desk actions ------------------------------------------------------
+
+CONFIRM_PHRASES = {
+    "đúng", "đúng rồi", "đúng em", "đúng rồi em", "ok", "oke", "ok em",
+    "xác nhận", "làm đi", "làm luôn", "làm đi em", "đồng ý", "ừ", "ừ em",
+    "chuẩn", "chính xác", "ok làm đi",
+}
+CANCEL_PHRASES = {
+    "không", "không em", "huỷ", "hủy", "huỷ đi", "hủy đi", "thôi",
+    "sai", "sai rồi", "đừng làm", "không phải", "huỷ em", "hủy em",
+}
+
+
+def normalize_reply_text(text):
+    cleaned = (text or "").lower()
+    for mark in ".,!?~":
+        cleaned = cleaned.replace(mark, " ")
+    return " ".join(cleaned.split())
+
+
+def load_centers(remote):
+    raw = remote.read(CENTERS_PATH).strip()
+    if not raw:
+        return {}
+    registry = json.loads(raw)
+    return {c.get("slug"): c for c in registry.get("centers", [])}
+
+
+def center_for_message(message, centers):
+    slug = message.get("center")
+    if slug and slug in centers:
+        return centers[slug]
+    for center in centers.values():
+        if str(center.get("zaloGroupId", "")) == str(message.get("groupId", "")):
+            return center
+    return None
+
+
+def load_action_state(remote):
+    raw = remote.read(ACTION_STATE_PATH).strip()
+    return json.loads(raw) if raw else {"pending": []}
+
+
+def execute_action(remote, pending):
+    """Runs brain/actions.py on the mini PC for one confirmed action."""
+    spec = json.dumps(
+        {"op": pending.get("op"), "params": pending.get("params") or {}},
+        ensure_ascii=False,
+    )
+    code, stdout, stderr = remote.run_tolerant(
+        f"{ACTIONS_SCRIPT} --center {pending.get('center')}", stdin=spec
+    )
+    for line in reversed(stdout.strip().splitlines()):
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            continue
+    return {"ok": False, "error": (stderr.strip() or stdout.strip())[:300]}
+
+
+def action_result_message(pending, result):
+    params = pending.get("params") or {}
+    if not result.get("ok"):
+        return (
+            "Dạ em vừa thực hiện yêu cầu nhưng chưa thành công ạ. "
+            "Bên em đã ghi nhận để kiểm tra lại và sẽ báo lại mình sớm nhất."
+        )
+    if pending.get("op") == "invite_student":
+        return (
+            f"Dạ em đã gửi lời mời cho học viên {params.get('name')} "
+            f"({params.get('email')}) rồi ạ. Học viên sẽ nhận được email mời "
+            "để đặt mật khẩu và đăng nhập ạ."
+        )
+    if pending.get("op") == "invite_teacher":
+        return (
+            f"Dạ em đã gửi lời mời cho giáo viên {params.get('name')} "
+            f"({params.get('email')}) rồi ạ. Giáo viên sẽ nhận được email mời "
+            "để đặt mật khẩu và đăng nhập ạ."
+        )
+    if pending.get("op") == "update_member":
+        return (
+            f"Dạ em đã sửa tên từ \"{result.get('before')}\" thành "
+            f"\"{result.get('after')}\" rồi ạ."
+        )
+    return "Dạ em đã thực hiện xong yêu cầu của mình rồi ạ."
+
+
+def process_confirmations(remote, new_messages, pending, dry_run=False):
+    """Matches short confirm/cancel replies against pending actions.
+
+    A confirmation only counts from the same sender in the same group as
+    the original request. Returns (remaining_messages, outbox, log_rows,
+    events, pending).
+    """
+    remaining, outbox, log_rows, events = [], [], [], []
+    pending = list(pending)
+
+    for message in new_messages:
+        text = normalize_reply_text(message.get("content"))
+        match = None
+        if text in CONFIRM_PHRASES or text in CANCEL_PHRASES:
+            for candidate in reversed(pending):
+                if (
+                    str(candidate.get("groupId")) == str(message.get("groupId"))
+                    and str(candidate.get("senderId")) == str(message.get("senderId"))
+                ):
+                    match = candidate
+                    break
+        if match is None:
+            remaining.append(message)
+            continue
+
+        pending.remove(match)
+        base_row = {
+            "actionId": match.get("id"),
+            "center": match.get("center"),
+            "op": match.get("op"),
+            "params": match.get("params"),
+            "requestedBy": match.get("senderName"),
+            "groupId": match.get("groupId"),
+        }
+        if text in CANCEL_PHRASES:
+            outbox.append({
+                "groupId": match.get("groupId"),
+                "msg": "Dạ em đã huỷ yêu cầu đó rồi ạ. Mình cần gì thêm cứ nhắn em nhé.",
+                "quoteData": match.get("rawData"),
+            })
+            log_rows.append({**base_row, "status": "cancelled"})
+            events.append({**base_row, "status": "cancelled"})
+            continue
+
+        if dry_run:
+            events.append({**base_row, "status": "would_execute"})
+            continue
+        result = execute_action(remote, match)
+        outbox.append({
+            "groupId": match.get("groupId"),
+            "msg": action_result_message(match, result),
+            "quoteData": match.get("rawData"),
+        })
+        row = {
+            **base_row,
+            "status": "executed" if result.get("ok") else "failed",
+            "result": result,
+        }
+        log_rows.append(row)
+        events.append(row)
+
+    return remaining, outbox, log_rows, events, pending
+
+
 # --- Applying decisions -----------------------------------------------------
 
-def apply_decisions(decisions, new_messages, already_answered):
+def apply_decisions(decisions, new_messages, already_answered, centers, pending):
     """Turns decisions into outbox entries, log rows and escalation rows.
 
-    Returns (outbox, decision_rows, escalations, answered_ids).
-    A reply is never queued twice for the same message id.
+    Returns (outbox, decision_rows, escalations, answered_ids, pending).
+    A reply is never queued twice for the same message id. Complete,
+    allowed, non-sensitive action decisions also register a pending
+    action that waits for the requester's confirmation in the group.
     """
     by_id = {message_id(m): m for m in new_messages}
     outbox, decision_rows, escalations = [], [], []
     answered = set(already_answered)
+    pending = list(pending)
 
     for decision in decisions:
         row = dict(decision)
@@ -253,14 +443,77 @@ def apply_decisions(decisions, new_messages, already_answered):
         if target is None:
             row["error"] = "cliMsgId not in new messages"
             continue
+
+        draft = decision["draft"]
+        if decision.get("type") == "action" and not decision.get("escalate"):
+            draft = prepare_action(decision, target, centers, pending, row,
+                                   escalations)
+            if draft is None:
+                continue
+
         outbox.append({
             "groupId": target.get("groupId"),
-            "msg": decision["draft"],
+            "msg": draft,
             "quoteData": target.get("rawData"),
         })
         answered.add(target_id)
 
-    return outbox, decision_rows, escalations, answered
+    return outbox, decision_rows, escalations, answered, pending
+
+
+def prepare_action(decision, target, centers, pending, row, escalations):
+    """Bookkeeping for one action decision.
+
+    Returns the draft to send (possibly overridden), or None to send
+    nothing. Side effects: may append a pending action or an escalation.
+    """
+    if decision.get("missing"):
+        return decision["draft"]  # follow-up question; no pending yet
+
+    center = center_for_message(target, centers)
+    allowed = (
+        center is not None
+        and decision.get("op") in (center.get("allowedActions") or [])
+    )
+    if not allowed:
+        escalations.append({
+            "cliMsgId": decision.get("cliMsgId"),
+            "type": "action",
+            "summary": decision.get("summary"),
+            "urgency": decision.get("urgency"),
+            "groupId": target.get("groupId"),
+            "status": "queued",
+        })
+        row["actionBlocked"] = "op not allowed for this center"
+        return (
+            "Bên em đã nhận được thông tin ạ. Yêu cầu này bên em sẽ kiểm tra "
+            "và báo lại mình sớm nhất."
+        )
+
+    for existing in pending:
+        if (
+            str(existing.get("groupId")) == str(target.get("groupId"))
+            and str(existing.get("senderId")) == str(target.get("senderId"))
+        ):
+            row["actionBlocked"] = "another action is awaiting confirmation"
+            return (
+                "Dạ mình đang có một yêu cầu chờ xác nhận ạ. Mình xác nhận "
+                "yêu cầu đó trước, hoặc nhắn \"huỷ\" để em xử lý yêu cầu mới này ạ."
+            )
+
+    pending.append({
+        "id": str(decision.get("cliMsgId")),
+        "groupId": target.get("groupId"),
+        "center": center.get("slug"),
+        "senderId": str(target.get("senderId", "")),
+        "senderName": target.get("senderName"),
+        "op": decision.get("op"),
+        "params": decision.get("params") or {},
+        "summary": decision.get("summary"),
+        "rawData": target.get("rawData"),
+    })
+    row["pendingAction"] = decision.get("op")
+    return decision["draft"]
 
 
 # --- Main -------------------------------------------------------------------
@@ -289,14 +542,30 @@ def main():
     context = messages[max(0, processed - CONTEXT_MESSAGES):processed]
     sent = remote.read_jsonl(SENT_PATH)[-RECENT_SENT:]
 
-    decisions, usage = ask_deepseek(
-        context="\n".join(format_message(m) for m in context) or "(chưa có)",
-        sent="\n".join(format_sent(s) for s in sent) or "(chưa gửi câu nào)",
-        new_messages="\n".join(format_message(m) for m in new_messages),
+    centers = load_centers(remote)
+    action_state = load_action_state(remote)
+    pending = action_state.get("pending", [])
+
+    # Confirmations/cancellations of pending actions are matched
+    # deterministically and consumed before Flash sees the batch.
+    remaining, conf_outbox, conf_logs, events, pending = process_confirmations(
+        remote, new_messages, pending, dry_run=args.dry_run
     )
-    outbox, decision_rows, escalations, answered = apply_decisions(
-        decisions, new_messages, set(state.get("answered", []))
-    )
+
+    decisions, decision_rows, escalations = [], [], []
+    answered = set(state.get("answered", []))
+    usage = {}
+    outbox = list(conf_outbox)
+    if remaining:
+        decisions, usage = ask_deepseek(
+            context="\n".join(format_message(m) for m in context) or "(chưa có)",
+            sent="\n".join(format_sent(s) for s in sent) or "(chưa gửi câu nào)",
+            new_messages="\n".join(format_message(m) for m in remaining),
+        )
+        outbox2, decision_rows, escalations, answered, pending = apply_decisions(
+            decisions, remaining, answered, centers, pending
+        )
+        outbox.extend(outbox2)
 
     print(json.dumps({
         "status": "dry_run" if args.dry_run else "applied",
@@ -304,6 +573,8 @@ def main():
         "decisions": decision_rows,
         "queued_replies": len(outbox),
         "escalations": len(escalations),
+        "actions": events,
+        "pending_actions": len(pending),
         "usage": usage,
     }, indent=2, ensure_ascii=False))
 
@@ -313,6 +584,9 @@ def main():
     remote.append_jsonl(OUTBOX_PATH, outbox)
     remote.append_jsonl(DECISIONS_PATH, decision_rows)
     remote.append_jsonl(ESCALATIONS_PATH, escalations)
+    remote.append_jsonl(ACTION_LOG_PATH, conf_logs)
+    action_state["pending"] = pending
+    remote.write_json(ACTION_STATE_PATH, action_state)
     state["processedLines"] = len(messages)
     state["answered"] = sorted(answered)
     remote.write_json(STATE_PATH, state)
