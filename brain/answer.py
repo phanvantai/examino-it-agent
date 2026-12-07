@@ -24,6 +24,7 @@ Usage:
 """
 import argparse
 import json
+import math
 import subprocess
 import sys
 import urllib.error
@@ -38,6 +39,11 @@ from dynamic_credentials import add_surrogate_to_request, read_json_response
 DEEPSEEK_HOST = "api.deepseek.com"
 CONNECTOR = "custom.deepseek"
 MODEL = "deepseek-flash"
+
+GEMINI_HOST = "generativelanguage.googleapis.com"
+GEMINI_CONNECTOR = "custom.gemini"
+EMBED_MODEL = "gemini-embedding-001"
+EMBED_DIMS = 768
 
 SSH_TARGET = "nov@100.92.17.93"
 SSH_COMMAND = [
@@ -210,9 +216,66 @@ def pending_howto(remote, state):
     return pending
 
 
+# --- Semantic retrieval (Gemini embeddings + cosine over the doc index) -----
+
+def gemini_post(path, body):
+    request = urllib.request.Request(
+        f"https://{GEMINI_HOST}/v1beta/{path}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    add_surrogate_to_request(request, GEMINI_CONNECTOR, allowed_hosts=[GEMINI_HOST])
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
+            return read_json_response(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace")[:500]
+        # RuntimeError, not SystemExit: retrieve() catches it to fall
+        # back to keyword search instead of killing the whole run.
+        raise RuntimeError(f"Gemini HTTP {error.code}: {detail}") from error
+
+
+def embed_query(text):
+    """Embed one question as a normalized RETRIEVAL_QUERY vector."""
+    result = gemini_post(f"models/{EMBED_MODEL}:embedContent", {
+        "content": {"parts": [{"text": text}]},
+        "taskType": "RETRIEVAL_QUERY",
+        "outputDimensionality": EMBED_DIMS,
+    })
+    vector = result["embedding"]["values"]
+    norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+    return [v / norm for v in vector]
+
+
+def retrieve_semantic(remote, question):
+    vector = embed_query(question)
+    remote.run("cat > /tmp/query-vector.json",
+               stdin=json.dumps({"vector": vector}))
+    found = json.loads(remote.run(
+        f"{RETRIEVE_CMD} --search-vector --vector-file /tmp/query-vector.json"))
+    if not found.get("chunks"):
+        raise RuntimeError("semantic search returned no chunks")
+    found["method"] = "semantic"
+    return found
+
+
 def retrieve(remote, question):
+    """Semantic search first; keyword search is the fallback.
+
+    The stage-2 flow must keep working even if the embedding API or
+    the index is unavailable, so any semantic failure degrades to the
+    keyword retriever instead of failing the whole run.
+    """
+    try:
+        return retrieve_semantic(remote, question)
+    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+        print(f"semantic retrieval failed ({error}); falling back to keywords",
+              file=sys.stderr)
     command = f"{RETRIEVE_CMD} --query {json.dumps(question)}"
-    return json.loads(remote.run(command))
+    found = json.loads(remote.run(command))
+    found["method"] = "keyword"
+    return found
 
 
 def draft_all(remote, dry_run):
@@ -231,6 +294,8 @@ def draft_all(remote, dry_run):
             "answer": draft.get("answer"),
             "missing": draft.get("missing"),
             "sources": sorted({c["source"] for c in found["chunks"]}),
+            "retrieval": found.get("method"),
+            "indexCommit": (found.get("index") or {}).get("examinoCommit"),
             "usage": usage,
         }
         results.append(row)

@@ -14,6 +14,9 @@ sections are split further on blank lines.
 
 Usage:
   retrieve.py --query "câu hỏi gốc" [--max-chars 14000] [--top 6]
+  retrieve.py --dump-chunks            all corpus chunks as JSON
+  retrieve.py --search-vector --vector-file q.json [--top 6]
+      cosine search over data/doc-index.json (built by build_index.py)
 """
 import argparse
 import glob
@@ -123,12 +126,74 @@ def split_sections(text):
     return sized
 
 
+INDEX_PATH = "/home/nov/Developer/examino-it-agent/data/doc-index.json"
+
+
+def corpus_chunks():
+    """Every chunk of the corpus, deduplicated, in stable order."""
+    seen, chunks = set(), []
+    for pattern in CORPUS_PATTERNS:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                text = open(path, encoding="utf-8").read()
+            except OSError:
+                continue
+            for heading, body in split_sections(text):
+                body = body.strip()
+                key = (path, heading, body)
+                if not body or key in seen:
+                    continue
+                seen.add(key)
+                chunks.append({
+                    "source": path.replace(REPO + "/", ""),
+                    "heading": heading,
+                    "text": body,
+                })
+    return chunks
+
+
+def search_vector(args):
+    index = json.load(open(args.index, encoding="utf-8"))
+    query = json.load(open(args.vector_file, encoding="utf-8"))["vector"]
+    scored = []
+    for chunk in index["chunks"]:
+        vector = chunk["vector"]
+        score = sum(q * v for q, v in zip(query, vector))  # both normalized
+        scored.append({**{k: chunk[k] for k in ("source", "heading", "text")},
+                       "score": round(score, 4)})
+    scored.sort(key=lambda c: c["score"], reverse=True)
+    picked, total = [], 0
+    for chunk in scored:
+        if len(picked) >= args.top or total + len(chunk["text"]) > args.max_chars:
+            continue
+        picked.append(chunk)
+        total += len(chunk["text"])
+    print(json.dumps({
+        "chunks": picked,
+        "total_chars": total,
+        "index": {k: index.get(k) for k in ("model", "dims", "examinoCommit", "builtAt")},
+    }, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--query", required=True)
+    parser.add_argument("--query")
+    parser.add_argument("--dump-chunks", action="store_true")
+    parser.add_argument("--search-vector", action="store_true")
+    parser.add_argument("--vector-file")
+    parser.add_argument("--index", default=INDEX_PATH)
     parser.add_argument("--max-chars", type=int, default=14000)
     parser.add_argument("--top", type=int, default=6)
     args = parser.parse_args()
+
+    if args.dump_chunks:
+        print(json.dumps({"chunks": corpus_chunks()}, ensure_ascii=False))
+        return
+    if args.search_vector:
+        search_vector(args)
+        return
+    if not args.query:
+        parser.error("--query is required unless --dump-chunks/--search-vector")
 
     keywords = extract_keywords(args.query)
     scored = []
