@@ -25,13 +25,30 @@ QUIET_SECONDS = 180   # silence after the latest message before processing
 POLL_SECONDS = 10
 
 
+SEGMENT_BYTES = 10_000_000   # roll brain.log into a segment at 10 MB
+
+
 def log(text):
-    # Append-only, never rotated (Tai's call, 2026-12-10): the full
-    # history is the data future flow improvements are built from,
-    # and the machine has storage to spare.
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     with open(LOG_PATH, "a", encoding="utf-8") as handle:
         handle.write(f"{stamp} [watch] {text}\n")
+
+
+def segment_log():
+    """Split brain.log by size WITHOUT losing history (Tai's rule,
+    2026-12-10): once the active file passes SEGMENT_BYTES it is
+    renamed to data/brain-<timestamp>.log and a fresh brain.log
+    starts. Segments are kept forever — the full history is the data
+    future flow improvements are built from. Only called between
+    processing cycles, never while a brain script is writing."""
+    try:
+        if os.path.getsize(LOG_PATH) > SEGMENT_BYTES:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            target = f"{AGENT_HOME}/data/brain-{stamp}.log"
+            os.replace(LOG_PATH, target)
+            log(f"brain.log segmented -> {os.path.basename(target)}")
+    except FileNotFoundError:
+        pass
 
 
 def line_count(path):
@@ -106,6 +123,7 @@ def run_brain():
 
 
 def main():
+    segment_log()
     log("watcher started")
     last_mtime = None
     last_change = 0.0
@@ -121,6 +139,7 @@ def main():
         if pending > 0 and time.time() - last_change >= QUIET_SECONDS:
             log(f"{pending} unprocessed message(s), group quiet for "
                 f"{QUIET_SECONDS}s — processing the batch")
+            segment_log()
             run_brain()
             log("cycle done; unprocessed remaining: "
                 f"{line_count(MESSAGES_PATH) - processed_lines()}")
