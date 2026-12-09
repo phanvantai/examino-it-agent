@@ -8,9 +8,8 @@ L2-normalized), and stores the index on the mini PC at
 data/doc-index.json together with the Examino repo commit it was
 built from — so a stale index is detectable at a glance.
 
-Runs from the Muse VM because the Gemini credential lives in the
-Secure Vault connector (custom.gemini). Rebuild after the Examino
-repo on the mini PC is updated.
+Runs ON the mini PC; the Gemini key lives in .secrets/brain.env.
+Rebuild after the Examino repo on the mini PC is updated.
 
 Usage:
   build_index.py [--dry-run]
@@ -19,26 +18,24 @@ import argparse
 import importlib.util
 import json
 import math
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-from dynamic_credentials import add_surrogate_to_request, read_json_response
-
 GEMINI_HOST = "generativelanguage.googleapis.com"
-CONNECTOR = "custom.gemini"
 MODEL = "gemini-embedding-001"
 DIMS = 768
 BATCH_SIZE = 50
 
 _spec = importlib.util.spec_from_file_location(
-    "answer", "/home/hatch/workspace/projects/examino-it-agent-brain/answer.py")
+    "answer", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "answer.py"))
 _answer = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_answer)
-Remote = _answer.Remote
+Remote = _answer.LocalStore
 REMOTE_DIR = _answer.REMOTE_DIR
 INDEX_PATH = f"{REMOTE_DIR}/data/doc-index.json"
 EXAMINO_DIR = "/home/nov/Developer/examino"
@@ -59,13 +56,15 @@ def gemini_post(path, body):
     request = urllib.request.Request(
         f"https://{GEMINI_HOST}/v1beta/{path}",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": _answer.secret("GEMINI_API_KEY"),
+        },
         method="POST",
     )
-    add_surrogate_to_request(request, CONNECTOR, allowed_hosts=[GEMINI_HOST])
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=120) as response:
-            return read_json_response(response)
+            return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", "replace")[:500]
         raise GeminiHTTPError(error.code, detail) from error

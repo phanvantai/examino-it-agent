@@ -21,9 +21,10 @@ the mini PC (which calls the center's Examino API). Sensitive actions
 (delete/merge/billing) never run through the group — they escalate to
 Tai like bugs/features. Executed actions are reported back to Tai.
 
-Runs from the Muse VM because the DeepSeek credential lives in the
-Secure Vault connector (custom.deepseek); the bot itself stays a dumb
-ears+mouth on the mini PC. State lives next to the bot's data:
+Runs ON the mini PC, next to the bot (Tai, 2026-12-09: the brain moved
+home so the service runs independently of Phoenix's connection). The
+DeepSeek key lives in .secrets/brain.env on the mini PC. State lives
+next to the bot's data:
   data/flash-state.json      {processedLines, answered: [cliMsgId]}
   data/flash-decisions.jsonl one JSON object per decision
   data/escalations.jsonl     one JSON object per escalated request
@@ -35,30 +36,46 @@ Usage:
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-from dynamic_credentials import add_surrogate_to_request, read_json_response
-
 # --- Config ---------------------------------------------------------------
 
 DEEPSEEK_HOST = "api.deepseek.com"
-CONNECTOR = "custom.deepseek"
 MODEL = "deepseek-flash"
 
-SSH_TARGET = "nov@100.92.17.93"
-SSH_COMMAND = [
-    "ssh",
-    "-o", "ProxyCommand=python3 /tmp/connect_proxy.py %h %p",
-    "-o", "ConnectTimeout=25",
-    "-o", "StrictHostKeyChecking=accept-new",
-    "-o", "BatchMode=yes",
-    SSH_TARGET,
-]
-REMOTE_DIR = "/home/nov/Developer/examino-it-agent"
+AGENT_HOME = os.environ.get(
+    "EXAMINO_AGENT_HOME", "/home/nov/Developer/examino-it-agent")
+SECRETS_PATH = f"{AGENT_HOME}/.secrets/brain.env"
+REMOTE_DIR = AGENT_HOME
+
+_SECRETS = None
+
+
+def load_secrets():
+    global _SECRETS
+    if _SECRETS is None:
+        _SECRETS = {}
+        try:
+            with open(SECRETS_PATH, encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, value = line.split("=", 1)
+                        _SECRETS[key.strip()] = value.strip()
+        except FileNotFoundError:
+            pass
+    return _SECRETS
+
+
+def secret(name):
+    value = load_secrets().get(name) or os.environ.get(name)
+    if not value:
+        raise SystemExit(f"missing {name} in {SECRETS_PATH}")
+    return value
 MESSAGES_PATH = f"{REMOTE_DIR}/data/messages.jsonl"
 SENT_PATH = f"{REMOTE_DIR}/data/sent.jsonl"
 OUTBOX_PATH = f"{REMOTE_DIR}/data/outbox.jsonl"
@@ -105,18 +122,24 @@ Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
 Chỉ trả về một mảng JSON các object, không thêm chữ nào khác."""
 
 
-# --- Remote file access (the bot's data lives on the mini PC) --------------
+# --- Local file access (the brain runs on the mini PC, next to the bot) ---
 
-class Remote:
-    """Thin wrapper over ssh for reading and writing the bot's files."""
+class LocalStore:
+    """Direct access to the bot's files and local helper scripts.
+
+    Same interface the old SSH wrapper had, so the rest of the script
+    does not care that the brain moved home.
+    """
 
     def run(self, command, stdin=""):
         result = subprocess.run(
-            SSH_COMMAND + [command],
-            input=stdin, capture_output=True, text=True, timeout=60,
+            ["bash", "-c", command],
+            input=stdin, capture_output=True, text=True, timeout=120,
+            cwd=AGENT_HOME,
         )
         if result.returncode != 0:
-            raise SystemExit(f"ssh failed ({command[:40]}...): {result.stderr[:300]}")
+            raise SystemExit(
+                f"command failed ({command[:40]}...): {result.stderr[:300]}")
         return result.stdout
 
     def run_tolerant(self, command, stdin=""):
@@ -124,25 +147,33 @@ class Remote:
         aborting — used for the action executor, whose failures must be
         reported to the group, not crash the whole classification run."""
         result = subprocess.run(
-            SSH_COMMAND + [command],
-            input=stdin, capture_output=True, text=True, timeout=120,
+            ["bash", "-c", command],
+            input=stdin, capture_output=True, text=True, timeout=180,
+            cwd=AGENT_HOME,
         )
         return result.returncode, result.stdout, result.stderr
 
     def read(self, path):
-        return self.run(f"cat {path} 2>/dev/null || true")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read()
+        except FileNotFoundError:
+            return ""
 
     def read_jsonl(self, path):
         return [json.loads(line) for line in self.read(path).splitlines() if line.strip()]
 
     def append_jsonl(self, path, rows):
         if rows:
-            text = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
-            self.run(f"cat >> {path}", stdin=text)
+            with open(path, "a", encoding="utf-8") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def write_json(self, path, data):
         tmp = path + ".tmp"
-        self.run(f"cat > {tmp} && mv {tmp} {path}", stdin=json.dumps(data, indent=2))
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2))
+        os.replace(tmp, path)
 
 
 # --- Messages ---------------------------------------------------------------
@@ -213,13 +244,15 @@ def call_deepseek(payload):
     request = urllib.request.Request(
         f"https://{DEEPSEEK_HOST}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {secret('DEEPSEEK_API_KEY')}",
+        },
         method="POST",
     )
-    add_surrogate_to_request(request, CONNECTOR, allowed_hosts=[DEEPSEEK_HOST])
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=90) as response:
-            return read_json_response(response)
+            return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         body = error.read().decode("utf-8", "replace")[:500]
         raise SystemExit(f"DeepSeek HTTP {error.code}: {body}") from error
@@ -546,7 +579,7 @@ def main():
                         help="print decisions without writing anything")
     args = parser.parse_args()
 
-    remote = Remote()
+    remote = LocalStore()
     messages = remote.read_jsonl(MESSAGES_PATH)
     state = load_state(remote)
     processed = state.get("processedLines", 0)
