@@ -25,10 +25,23 @@ QUIET_SECONDS = 180   # silence after the latest message before processing
 POLL_SECONDS = 10
 
 
+LOG_MAX_BYTES = 5_000_000
+
+
 def log(text):
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     with open(LOG_PATH, "a", encoding="utf-8") as handle:
         handle.write(f"{stamp} [watch] {text}\n")
+
+
+def rotate_log():
+    """Keep brain.log from growing forever on a 24/7 machine: at
+    LOG_MAX_BYTES it becomes brain.log.1 (one generation kept)."""
+    try:
+        if os.path.getsize(LOG_PATH) > LOG_MAX_BYTES:
+            os.replace(LOG_PATH, LOG_PATH + ".1")
+    except FileNotFoundError:
+        pass
 
 
 def line_count(path):
@@ -103,6 +116,7 @@ def run_brain():
 
 
 def main():
+    rotate_log()
     log("watcher started")
     last_mtime = None
     last_change = 0.0
@@ -118,7 +132,10 @@ def main():
         if pending > 0 and time.time() - last_change >= QUIET_SECONDS:
             log(f"{pending} unprocessed message(s), group quiet for "
                 f"{QUIET_SECONDS}s — processing the batch")
+            rotate_log()
             run_brain()
+            log("cycle done; unprocessed remaining: "
+                f"{line_count(MESSAGES_PATH) - processed_lines()}")
             # Messages that arrived during the run get their own
             # quiet window before the next pass.
             last_change = time.time()

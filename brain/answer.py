@@ -326,6 +326,11 @@ def draft_all(remote, dry_run):
             "answer": draft.get("answer"),
             "missing": draft.get("missing"),
             "sources": sorted({c["source"] for c in found["chunks"]}),
+            "hits": [
+                {"source": c["source"], "heading": c.get("heading"),
+                 "score": c.get("score")}
+                for c in found["chunks"]
+            ],
             "retrieval": found.get("method"),
             "indexCommit": (found.get("index") or {}).get("examinoCommit"),
             "usage": usage,
