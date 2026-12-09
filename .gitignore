@@ -4,3 +4,4 @@ data/
 qr.png
 service.log
 .secrets/
+__pycache__/
