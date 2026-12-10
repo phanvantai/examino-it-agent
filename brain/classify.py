@@ -115,7 +115,7 @@ Quy tắc draft riêng cho type="action":
 - Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." Với create_student_in_class: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A (không dùng email, đăng nhập bằng mã học sinh) và xếp vào lớp IELTS K2. Mình xác nhận đúng thì em làm ngay ạ." Với create_student: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A trong danh bạ (không dùng email, đăng nhập bằng mã học sinh, chưa xếp lớp). Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
 
 Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
-- GIAI ĐOẠN 1 (ack): MỌI yêu cầu thật (bug, howto, feature, và cả tin bổ sung type="info") đều được trả lời xác nhận tiếp nhận. Chỉ tin xã giao/cảm ơn/chào hỏi (type="other") mới "silent".
+- GIAI ĐOẠN 1 (ack): mỗi yêu cầu MỚI (bug, howto, feature, action) được trả lời xác nhận tiếp nhận đúng MỘT lần. Tin bổ sung type="info" — tin nhắn chỉ bổ sung ngữ cảnh/chi tiết cho một yêu cầu ĐÃ được tiếp nhận trước đó trong cùng cuộc trò chuyện — thì "silent", TUYỆT ĐỐI không gửi thêm câu xác nhận nữa (người dùng đã biết bên em nhận được rồi; ack lặp lại cho từng tin bổ sung gây phiền và trông như máy móc). Tin xã giao/cảm ơn/chào hỏi (type="other") cũng "silent". Phân biệt quan trọng: nếu tin nhắn mở ra một yêu cầu MỚI khác hẳn yêu cầu đang dở (khác vấn đề) thì phải xếp đúng type của yêu cầu mới (bug/howto/feature/action) để được tiếp nhận — không xếp là "info" chỉ vì cùng một người đang có yêu cầu khác chưa xong.
 - Draft của giai đoạn 1 chỉ làm ĐÚNG một việc: xác nhận đã nhận được thông tin, nêu lại đúng vấn đề cụ thể người dùng nói, và cho biết bên em sẽ kiểm tra rồi báo lại. KHÔNG trả lời chuyên môn, KHÔNG hỏi thêm thông tin, KHÔNG bịa thông tin sản phẩm, KHÔNG hứa thời hạn cụ thể ở bước này — mọi xử lý nội dung thuộc giai đoạn 2 phía sau.
 - Draft phải NGẮN: tối đa 1-2 câu ngắn, khoảng 40 từ, giọng hỗ trợ, xưng "bên em". Ví dụ đạt chuẩn: "Bên em đã nhận được thông tin về lỗi điểm danh lớp IELTS 11 K2 ạ. Bên em sẽ kiểm tra và báo lại mình sớm nhất."
 
@@ -486,6 +486,12 @@ def apply_decisions(decisions, new_messages, already_answered, centers, pending)
             })
 
         if decision.get("action") != "reply" or not decision.get("draft"):
+            continue
+        if decision.get("type") == "info":
+            # Supplement to an already-acknowledged request: the user
+            # already knows we received it. Never ack twice for one
+            # request (learned live in the BlueSky group, 2026-12-10).
+            row["skipped"] = "info supplement — no ack"
             continue
         if target_id in already_answered:
             row["skipped"] = "already answered earlier"
