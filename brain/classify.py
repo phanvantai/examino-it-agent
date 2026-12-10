@@ -183,9 +183,12 @@ def message_id(message):
     return str((message.get("rawData") or {}).get("cliMsgId", ""))
 
 
-def format_message(message):
+def format_message(message, operators=frozenset()):
+    name = message.get('senderName', '?')
+    if str(message.get('senderId', '')) in operators:
+        name += " (đội hỗ trợ Examino)"
     return (
-        f"[{message.get('time', '?')}] {message.get('senderName', '?')}: "
+        f"[{message.get('time', '?')}] {name}: "
         f"{message.get('content', '')} (id={message_id(message)})"
     )
 
@@ -314,6 +317,26 @@ def load_centers(remote):
         return {}
     registry = json.loads(raw)
     return {c.get("slug"): c for c in registry.get("centers", [])}
+
+
+def load_operators(remote):
+    """Sender IDs of the Examino support team itself (Tai's main
+    account). Their messages in PRODUCTION groups are operator
+    replies, never support requests — the brain must not ack or act
+    on them. In staging groups the operator still plays the customer
+    for live tests, so those messages are processed normally."""
+    raw = remote.read(CENTERS_PATH).strip()
+    if not raw:
+        return set()
+    registry = json.loads(raw)
+    return {str(op.get("senderId")) for op in registry.get("operators", [])}
+
+
+def is_operator_message(message, centers, operators):
+    if str(message.get("senderId", "")) not in operators:
+        return False
+    center = center_for_message(message, centers)
+    return center is not None and center.get("environment") == "production"
 
 
 def center_for_message(message, centers):
@@ -599,13 +622,26 @@ def main():
     sent = remote.read_jsonl(SENT_PATH)[-RECENT_SENT:]
 
     centers = load_centers(remote)
+    operators = load_operators(remote)
+    # Operator replies in production groups are context, not requests:
+    # never classified, never acked. State still advances past them,
+    # and they stay in messages.jsonl so later batches see them as
+    # conversation context.
+    operator_count = 0
+    requester_messages = []
+    for message in new_messages:
+        if is_operator_message(message, centers, operators):
+            operator_count += 1
+        else:
+            requester_messages.append(message)
+
     action_state = load_action_state(remote)
     pending = action_state.get("pending", [])
 
     # Confirmations/cancellations of pending actions are matched
     # deterministically and consumed before Flash sees the batch.
     remaining, conf_outbox, conf_logs, events, pending = process_confirmations(
-        remote, new_messages, pending, dry_run=args.dry_run
+        remote, requester_messages, pending, dry_run=args.dry_run
     )
 
     decisions, decision_rows, escalations = [], [], []
@@ -614,9 +650,9 @@ def main():
     outbox = list(conf_outbox)
     if remaining:
         decisions, usage = ask_deepseek(
-            context="\n".join(format_message(m) for m in context) or "(chưa có)",
+            context="\n".join(format_message(m, operators) for m in context) or "(chưa có)",
             sent="\n".join(format_sent(s) for s in sent) or "(chưa gửi câu nào)",
-            new_messages="\n".join(format_message(m) for m in remaining),
+            new_messages="\n".join(format_message(m, operators) for m in remaining),
         )
         outbox2, decision_rows, escalations, answered, pending = apply_decisions(
             decisions, remaining, answered, centers, pending
@@ -626,6 +662,7 @@ def main():
     print(json.dumps({
         "status": "dry_run" if args.dry_run else "applied",
         "new_messages": len(new_messages),
+        "operator_messages": operator_count,
         "decisions": decision_rows,
         "queued_replies": len(outbox),
         "escalations": len(escalations),

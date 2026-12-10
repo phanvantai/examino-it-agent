@@ -31,5 +31,11 @@
       "zaloGroupId": "6744896886141054231"
     }
   ],
-  "version": 1
+  "version": 1,
+  "operators": [
+    {
+      "senderId": "2814321585867260803",
+      "name": "Tai Phan Van"
+    }
+  ]
 }
