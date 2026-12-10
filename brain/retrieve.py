@@ -58,8 +58,32 @@ EXPANSIONS = {
     "điểm danh": ["attendance", "điểm danh", "buổi học"],
     "bài tập": ["homework", "bài tập về nhà"],
     "thi": ["exam", "quick test", "attempt"],
+    "test": ["quick test", "bài kiểm tra", "kiểm tra của lớp", "đề thi"],
+    "kiểm tra": ["quick test", "bài kiểm tra của lớp", "đề thi", "exam"],
+    "link": ["quick test", "công khai"],
     "lịch": ["calendar", "lịch học", "thời khoá biểu"],
 }
+
+
+def is_noise_heading(heading):
+    """Dev-facing sections that pollute support retrieval.
+
+    The corpus is product documentation written for developers, so it
+    carries software-testing sections ("Tests", "Tests bảo vệ
+    contract", "UI verification") that match support questions about
+    student tests far better than the feature docs do — seen live on
+    2026-12-10, when "link test cho các cấp học" retrieved dev-test
+    chunks instead of the Quick Test / class-tests docs. A support
+    answer must never be grounded in these sections.
+    """
+    heading = (heading or "").strip()
+    return (
+        heading == "Tests"
+        or heading.startswith("Tests ")
+        or "UI verification" in heading
+        or "bảo vệ contract" in heading
+        or "bảo vệ flow" in heading
+    )
 
 
 def extract_keywords(query):
@@ -141,7 +165,7 @@ def corpus_chunks():
             for heading, body in split_sections(text):
                 body = body.strip()
                 key = (path, heading, body)
-                if not body or key in seen:
+                if not body or key in seen or is_noise_heading(heading):
                     continue
                 seen.add(key)
                 chunks.append({
@@ -157,6 +181,8 @@ def search_vector(args):
     query = json.load(open(args.vector_file, encoding="utf-8"))["vector"]
     scored = []
     for chunk in index["chunks"]:
+        if is_noise_heading(chunk.get("heading")):
+            continue
         vector = chunk["vector"]
         score = sum(q * v for q, v in zip(query, vector))  # both normalized
         scored.append({**{k: chunk[k] for k in ("source", "heading", "text")},
@@ -204,6 +230,8 @@ def main():
             except OSError:
                 continue
             for heading, body in split_sections(text):
+                if is_noise_heading(heading):
+                    continue
                 haystack = body.lower()
                 hits = {kw: haystack.count(kw) for kw in keywords}
                 hits = {kw: n for kw, n in hits.items() if n}

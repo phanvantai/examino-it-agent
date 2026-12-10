@@ -82,6 +82,7 @@ SYSTEM_PROMPT = """Bạn là bộ phận hỗ trợ của nền tảng Examino, 
 Bạn được cung cấp các ĐOẠN TÀI LIỆU sản phẩm Examino liên quan. Quy tắc bắt buộc:
 - CHỈ dùng thông tin có trong tài liệu được cung cấp. Tài liệu không nói thì không tự suy diễn, không bịa tính năng, nút bấm hay quy trình.
 - Nếu tài liệu không đủ để trả lời chắc chắn, trả về {"grounded": false, "missing": "<nêu ngắn gọn phần thông tin còn thiếu>"}.
+- Nếu câu hỏi hỏi tính năng/đường link "đã có chưa" hay "có làm được không": tài liệu không biết trạng thái dữ liệu riêng của trung tâm, nên KHÔNG khẳng định trung tâm đã có sẵn hay chưa; thay vào đó giải thích cơ chế và các bước tạo/dùng tính năng đó theo tài liệu. Chỉ trả grounded=false khi chính cơ chế/cách làm cũng không có trong tài liệu.
 - Nếu đủ, trả về {"grounded": true, "answer": "<câu trả lời>"}.
 
 Cách viết câu trả lời (đăng thẳng vào group Zalo):
@@ -285,29 +286,158 @@ def retrieve_semantic(remote, question):
     remote.run("cat > /tmp/query-vector.json",
                stdin=json.dumps({"vector": vector}))
     found = json.loads(remote.run(
-        f"{RETRIEVE_CMD} --search-vector --vector-file /tmp/query-vector.json"))
+        f"{RETRIEVE_CMD} --search-vector --vector-file /tmp/query-vector.json"
+        " --top 12"))
     if not found.get("chunks"):
         raise RuntimeError("semantic search returned no chunks")
-    found["method"] = "semantic"
     return found
+
+
+def rewrite_query(question):
+    """Expand a colloquial support question into doc vocabulary.
+
+    Center staff ask in everyday words ("có link test cho các cấp học
+    chưa"); the docs speak feature language ("Quick Test", "Bài kiểm
+    tra của lớp"). Embedding the raw question retrieves generic
+    chunks — seen live 2026-12-10, when the right docs ranked
+    11th-50th and the draft came back ungrounded. One small Flash
+    call rewrites the question into search terms the documentation
+    actually uses. Any failure falls back to the raw question:
+    retrieval must never break on the rewrite step.
+    """
+    payload = {
+        "model": MODEL,
+        "messages": [
+            {"role": "system", "content": (
+                "Bạn viết lại câu hỏi hỗ trợ về nền tảng Examino thành "
+                "cụm từ tìm kiếm trong tài liệu sản phẩm. Giữ nguyên ý "
+                "câu hỏi, bổ sung thuật ngữ tính năng mà tài liệu hay "
+                "dùng (tiếng Việt và tiếng Anh, ví dụ: Quick Test, bài "
+                "kiểm tra của lớp, đề thi, billing, sổ học phí, "
+                "placement, Cambridge Starters Movers Flyers KET PET "
+                "IELTS). Trả về object JSON: {\"query\": \"...\"}."
+            )},
+            {"role": "user", "content": question},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 2000,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        result = call_deepseek(payload)
+        text = result["choices"][0]["message"]["content"]
+        rewritten = parse_json_reply(text).get("query", "").strip()
+        return rewritten or question
+    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+        print(f"query rewrite failed ({error}); using raw question",
+              file=sys.stderr)
+        return question
+
+
+def rerank(question, candidates):
+    """Flash re-scores candidate chunks for relevance to the question.
+
+    Rank fusion still lets generic chunks outrank the one section
+    that answers the question (the docs are written for developers,
+    so vocabulary overlaps everywhere). A small model pass over the
+    top candidates — source, heading and a text excerpt each — is
+    far better at "does this section answer this question" than
+    embedding distance. Any failure keeps the fusion order.
+    """
+    if len(candidates) <= 6:
+        return candidates
+    listing = "\n".join(
+        f"{i}. {c['source']} › {c.get('heading')}: "
+        f"{' '.join(c['text'].split())[:240]}"
+        for i, c in enumerate(candidates)
+    )
+    payload = {
+        "model": MODEL,
+        "messages": [
+            {"role": "system", "content": (
+                "Bạn xếp hạng các đoạn tài liệu sản phẩm Examino theo "
+                "mức liên quan tới câu hỏi hỗ trợ. Chỉ xét đoạn nào "
+                "thật sự chứa thông tin trả lời được câu hỏi. Trả về "
+                "object JSON: {\"order\": [chỉ số các đoạn, liên quan "
+                "nhất trước]} — gồm đủ mọi chỉ số, không bỏ sót."
+            )},
+            {"role": "user", "content": (
+                f"CÂU HỎI:\n{question}\n\nCÁC ĐOẠN TÀI LIỆU:\n{listing}"
+            )},
+        ],
+        "temperature": 0.0,
+        "max_tokens": 2000,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        result = call_deepseek(payload)
+        text = result["choices"][0]["message"]["content"]
+        order = parse_json_reply(text).get("order", [])
+        seen, ranked = set(), []
+        for index in order:
+            if isinstance(index, int) and 0 <= index < len(candidates) \
+                    and index not in seen:
+                seen.add(index)
+                ranked.append(candidates[index])
+        ranked.extend(c for i, c in enumerate(candidates) if i not in seen)
+        return ranked
+    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+        print(f"rerank failed ({error}); keeping fusion order",
+              file=sys.stderr)
+        return candidates
 
 
 def retrieve(remote, question):
-    """Semantic search first; keyword search is the fallback.
+    """Hybrid retrieval: semantic + keyword, merged by rank fusion.
 
-    The stage-2 flow must keep working even if the embedding API or
-    the index is unavailable, so any semantic failure degrades to the
-    keyword retriever instead of failing the whole run.
+    Neither method alone is reliable on colloquial support questions
+    (2026-12-06: keyword found nothing, semantic ranked the wrong
+    feature first; 2026-12-10: both missed the Quick Test docs).
+    The question is rewritten into doc vocabulary, both retrievers
+    return their top 12, and reciprocal rank fusion picks the final
+    6. Each method degrades gracefully on its own failure so the
+    stage-2 flow keeps working.
     """
+    rewritten = rewrite_query(question)
+    rankings, index_meta = [], None
     try:
-        return retrieve_semantic(remote, question)
+        semantic = retrieve_semantic(remote, rewritten)
+        rankings.append(semantic["chunks"])
+        index_meta = semantic.get("index")
     except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
-        print(f"semantic retrieval failed ({error}); falling back to keywords",
-              file=sys.stderr)
-    command = f"{RETRIEVE_CMD} --query {json.dumps(question)}"
-    found = json.loads(remote.run(command))
-    found["method"] = "keyword"
-    return found
+        print(f"semantic retrieval failed ({error})", file=sys.stderr)
+    try:
+        keyword = json.loads(remote.run(
+            f"{RETRIEVE_CMD} --query {json.dumps(rewritten)} --top 12"))
+        if keyword.get("chunks"):
+            rankings.append(keyword["chunks"])
+    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+        print(f"keyword retrieval failed ({error})", file=sys.stderr)
+    if not rankings:
+        raise RuntimeError("both semantic and keyword retrieval failed")
+
+    fused = {}
+    for ranking in rankings:
+        for rank, chunk in enumerate(ranking, 1):
+            key = (chunk["source"], chunk.get("heading"))
+            entry = fused.setdefault(key, {"chunk": chunk, "score": 0.0})
+            entry["score"] += 1.0 / (60 + rank)
+    merged = sorted(fused.values(), key=lambda e: e["score"], reverse=True)
+    candidates = [dict(entry["chunk"], score=round(entry["score"], 4))
+                  for entry in merged[:12]]
+    candidates = rerank(question, candidates)
+    picked, total = [], 0
+    for chunk in candidates:
+        if len(picked) >= 6 or total + len(chunk["text"]) > 14000:
+            continue
+        picked.append(chunk)
+        total += len(chunk["text"])
+    return {
+        "chunks": picked,
+        "method": "hybrid" if len(rankings) == 2 else "single",
+        "index": index_meta,
+        "rewrittenQuery": rewritten,
+    }
 
 
 def draft_all(remote, dry_run):
@@ -332,6 +462,7 @@ def draft_all(remote, dry_run):
                 for c in found["chunks"]
             ],
             "retrieval": found.get("method"),
+            "rewrittenQuery": found.get("rewrittenQuery"),
             "indexCommit": (found.get("index") or {}).get("examinoCommit"),
             "usage": usage,
         }
