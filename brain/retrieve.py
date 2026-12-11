@@ -32,6 +32,18 @@ CORPUS_PATTERNS = [
     f"{REPO}/CONTEXT.md",
 ]
 
+# Second brain: curated Markdown knowledge written for the bot in the
+# asker's language (repo phanvantai/examino-brain, private). Searched
+# alongside the product docs and ranked above them in answer.py.
+# ca-ho-tro/ and trung-tam/ are deliberately excluded for now: case
+# and per-centre notes must only surface for their own centre, which
+# needs per-centre scoping in retrieval (not built yet).
+VAULT = "/home/nov/Developer/examino-brain"
+VAULT_PATTERNS = [
+    f"{VAULT}/tinh-nang/*.md",
+    f"{VAULT}/cau-hoi-thuong-gap/*.md",
+]
+
 STOPWORDS = {
     "cách", "làm", "sao", "thế", "nào", "cho", "của", "và", "là", "có",
     "không", "được", "khi", "thì", "mình", "bên", "em", "anh", "chị",
@@ -153,6 +165,61 @@ def split_sections(text):
 INDEX_PATH = "/home/nov/Developer/examino-it-agent/data/doc-index.json"
 
 
+def parse_frontmatter(text):
+    """(meta, body) for the tiny YAML subset vault notes use."""
+    if not text.startswith("---\n"):
+        return {}, text
+    end = text.find("\n---\n", 4)
+    if end == -1:
+        return {}, text
+    meta = {}
+    for line in text[4:end].splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            meta[key.strip()] = value.strip()
+    return meta, text[end + 5:]
+
+
+def vault_chunks():
+    """Approved second-brain notes as chunks.
+
+    Only notes Tai has approved (frontmatter `trang-thai: da-duyet`)
+    enter retrieval — the approval rule enforced in code, not by
+    convention. Each chunk carries the note title (the question as
+    users ask it) so a retrieved section keeps its context.
+    """
+    chunks = []
+    for pattern in VAULT_PATTERNS:
+        for path in sorted(glob.glob(pattern)):
+            if path.endswith("/README.md"):
+                continue
+            try:
+                text = open(path, encoding="utf-8").read()
+            except OSError:
+                continue
+            meta, body = parse_frontmatter(text)
+            if meta.get("trang-thai") != "da-duyet":
+                continue
+            title = ""
+            for line in body.splitlines():
+                if line.startswith("# "):
+                    title = line[2:].strip()
+                    break
+            source = "vault/" + path.replace(VAULT + "/", "")
+            for heading, section in split_sections(body):
+                section = section.strip()
+                if not section or is_noise_heading(heading):
+                    continue
+                chunks.append({
+                    "source": source,
+                    "heading": (f"{title} › {heading}"
+                                if heading and heading != title else title),
+                    "text": (section if section.startswith("# ")
+                             else f"# {title}\n\n{section}"),
+                })
+    return chunks
+
+
 def corpus_chunks():
     """Every chunk of the corpus, deduplicated, in stable order."""
     seen, chunks = set(), []
@@ -173,6 +240,7 @@ def corpus_chunks():
                     "heading": heading,
                     "text": body,
                 })
+    chunks.extend(vault_chunks())
     return chunks
 
 
@@ -223,27 +291,19 @@ def main():
 
     keywords = extract_keywords(args.query)
     scored = []
-    for pattern in CORPUS_PATTERNS:
-        for path in glob.glob(pattern):
-            try:
-                text = open(path, encoding="utf-8").read()
-            except OSError:
-                continue
-            for heading, body in split_sections(text):
-                if is_noise_heading(heading):
-                    continue
-                haystack = body.lower()
-                hits = {kw: haystack.count(kw) for kw in keywords}
-                hits = {kw: n for kw, n in hits.items() if n}
-                if len(hits) < 2 and sum(hits.values()) < 3:
-                    continue
-                scored.append({
-                    "source": path.replace(REPO + "/", ""),
-                    "heading": heading,
-                    "score": sum(hits.values()) + 3 * len(hits),
-                    "matched": sorted(hits),
-                    "text": body.strip(),
-                })
+    for chunk in corpus_chunks():
+        haystack = chunk["text"].lower()
+        hits = {kw: haystack.count(kw) for kw in keywords}
+        hits = {kw: n for kw, n in hits.items() if n}
+        if len(hits) < 2 and sum(hits.values()) < 3:
+            continue
+        scored.append({
+            "source": chunk["source"],
+            "heading": chunk["heading"],
+            "score": sum(hits.values()) + 3 * len(hits),
+            "matched": sorted(hits),
+            "text": chunk["text"],
+        })
 
     scored.sort(key=lambda c: c["score"], reverse=True)
     picked, total = [], 0

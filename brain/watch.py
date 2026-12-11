@@ -21,6 +21,8 @@ MESSAGES_PATH = f"{AGENT_HOME}/data/messages.jsonl"
 STATE_PATH = f"{AGENT_HOME}/data/flash-state.json"
 LOG_PATH = f"{AGENT_HOME}/data/brain.log"
 EXAMINO_DIR = "/home/nov/Developer/examino"
+VAULT_DIR = "/home/nov/Developer/examino-brain"
+VAULT_INDEXED_PATH = f"{AGENT_HOME}/data/vault-indexed-commit"
 QUIET_SECONDS = 180   # silence after the latest message before processing
 POLL_SECONDS = 10
 
@@ -104,6 +106,51 @@ def examino_repo_fresh():
         return False
 
 
+def vault_fresh():
+    """Pull the second-brain vault before stage 2 so notes Tai edited
+    on his Mac are live within minutes. Keyword retrieval reads the
+    vault files directly, so a pull is enough for new notes to be
+    findable; the semantic index is rebuilt in the background when
+    the vault moves (atomic swap at the end, old index serves until
+    then). Never blocks stage 2: on any failure the existing vault
+    copy is used and the reason is logged."""
+    try:
+        def vgit(*args):
+            return subprocess.run(
+                ["git", "-C", VAULT_DIR, *args],
+                capture_output=True, text=True, timeout=120,
+            )
+        vgit("fetch", "origin", "main")
+        local = vgit("rev-parse", "HEAD").stdout.strip()
+        remote = vgit("rev-parse", "origin/main").stdout.strip()
+        if local and remote and local != remote:
+            pulled = vgit("pull", "--ff-only", "origin", "main")
+            if pulled.returncode != 0:
+                log("vault pull failed, using existing copy: "
+                    + pulled.stderr.strip()[:200])
+                return
+            log(f"vault fast-forwarded to {remote[:8]}")
+            local = remote
+        try:
+            indexed = open(VAULT_INDEXED_PATH, encoding="utf-8").read().strip()
+        except FileNotFoundError:
+            indexed = ""
+        if local and local != indexed:
+            with open(f"{AGENT_HOME}/data/build-index.log", "a",
+                      encoding="utf-8") as handle:
+                subprocess.Popen(
+                    [sys.executable, f"{AGENT_HOME}/brain/build_index.py"],
+                    stdout=handle, stderr=handle, cwd=AGENT_HOME,
+                    start_new_session=True,
+                )
+            with open(VAULT_INDEXED_PATH, "w", encoding="utf-8") as handle:
+                handle.write(local + "\n")
+            log(f"vault changed ({local[:8]}); index rebuild started "
+                "in background")
+    except Exception as error:  # noqa: BLE001 — vault must never crash the loop
+        log(f"vault refresh failed ({error}); using existing copy")
+
+
 def run_brain():
     log("running classify.py")
     with open(LOG_PATH, "a", encoding="utf-8") as handle:
@@ -113,6 +160,7 @@ def run_brain():
         )
     log(f"classify.py exited {result.returncode}")
     if examino_repo_fresh():
+        vault_fresh()
         log("running answer.py")
         with open(LOG_PATH, "a", encoding="utf-8") as handle:
             result = subprocess.run(

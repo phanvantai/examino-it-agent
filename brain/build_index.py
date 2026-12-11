@@ -108,6 +108,11 @@ def main():
 
     remote = Remote()
     commit = remote.run(f"git -C {EXAMINO_DIR} rev-parse HEAD").strip()
+    try:
+        vault_commit = remote.run(
+            "git -C /home/nov/Developer/examino-brain rev-parse HEAD").strip()
+    except SystemExit:
+        vault_commit = None
     dumped = json.loads(remote.run(
         f"python3 {REMOTE_DIR}/brain/retrieve.py --dump-chunks"))
     chunks = dumped["chunks"]
@@ -140,6 +145,7 @@ def main():
         "dims": DIMS,
         "builtAt": datetime.now(timezone.utc).isoformat(),
         "examinoCommit": commit,
+        "vaultCommit": vault_commit,
         "chunks": indexed,
     }
     payload = json.dumps(index, ensure_ascii=False)

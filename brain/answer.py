@@ -421,7 +421,11 @@ def retrieve(remote, question):
         for rank, chunk in enumerate(ranking, 1):
             key = (chunk["source"], chunk.get("heading"))
             entry = fused.setdefault(key, {"chunk": chunk, "score": 0.0})
-            entry["score"] += 1.0 / (60 + rank)
+            # Second-brain notes are written in the asker's language
+            # and approved by Tai; they outrank product docs, which
+            # stay as the fallback layer for deep detail.
+            weight = 1.5 if chunk["source"].startswith("vault/") else 1.0
+            entry["score"] += weight / (60 + rank)
     merged = sorted(fused.values(), key=lambda e: e["score"], reverse=True)
     candidates = [dict(entry["chunk"], score=round(entry["score"], 4))
                   for entry in merged[:12]]
