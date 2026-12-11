@@ -328,7 +328,7 @@ def rewrite_query(question):
         text = result["choices"][0]["message"]["content"]
         rewritten = parse_json_reply(text).get("query", "").strip()
         return rewritten or question
-    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+    except (Exception, SystemExit) as error:  # noqa: BLE001 — deliberate graceful fallback; parse_json_reply raises SystemExit on empty Flash replies
         print(f"query rewrite failed ({error}); using raw question",
               file=sys.stderr)
         return question
@@ -381,7 +381,7 @@ def rerank(question, candidates):
                 ranked.append(candidates[index])
         ranked.extend(c for i, c in enumerate(candidates) if i not in seen)
         return ranked
-    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+    except (Exception, SystemExit) as error:  # noqa: BLE001 — deliberate graceful fallback; parse_json_reply raises SystemExit on empty Flash replies
         print(f"rerank failed ({error}); keeping fusion order",
               file=sys.stderr)
         return candidates
@@ -404,14 +404,14 @@ def retrieve(remote, question):
         semantic = retrieve_semantic(remote, rewritten)
         rankings.append(semantic["chunks"])
         index_meta = semantic.get("index")
-    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+    except (Exception, SystemExit) as error:  # noqa: BLE001 — deliberate graceful fallback; parse_json_reply raises SystemExit on empty Flash replies
         print(f"semantic retrieval failed ({error})", file=sys.stderr)
     try:
         keyword = json.loads(remote.run(
             f"{RETRIEVE_CMD} --query {json.dumps(rewritten)} --top 12"))
         if keyword.get("chunks"):
             rankings.append(keyword["chunks"])
-    except Exception as error:  # noqa: BLE001 — deliberate graceful fallback
+    except (Exception, SystemExit) as error:  # noqa: BLE001 — deliberate graceful fallback; parse_json_reply raises SystemExit on empty Flash replies
         print(f"keyword retrieval failed ({error})", file=sys.stderr)
     if not rankings:
         raise RuntimeError("both semantic and keyword retrieval failed")
