@@ -65,8 +65,43 @@ function appendJsonl(file, record) {
   fs.appendFileSync(file, JSON.stringify(record) + "\n", "utf-8");
 }
 
+/**
+ * zca-js needs image dimensions for image uploads (avatar change).
+ * Minimal PNG/JPEG header reader — no extra dependency.
+ */
+async function imageMetadataGetter(filePath) {
+  try {
+    const buf = fs.readFileSync(filePath);
+    const size = buf.length;
+    // PNG: IHDR width/height at bytes 16..24
+    if (buf.length > 24 && buf.readUInt32BE(0) === 0x89504e47) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), size };
+    }
+    // JPEG: scan for SOF0/SOF2 markers
+    if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 9 < buf.length) {
+        if (buf[offset] !== 0xff) break;
+        const marker = buf[offset + 1];
+        const length = buf.readUInt16BE(offset + 2);
+        if (marker === 0xc0 || marker === 0xc2) {
+          return {
+            height: buf.readUInt16BE(offset + 5),
+            width: buf.readUInt16BE(offset + 7),
+            size,
+          };
+        }
+        offset += 2 + length;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function login() {
-  const zalo = new Zalo({ selfListen: false, logging: true });
+  const zalo = new Zalo({ selfListen: false, logging: true, imageMetadataGetter });
   if (fs.existsSync(CREDENTIALS_PATH)) {
     console.log("[login] Dùng phiên đăng nhập đã lưu...");
     const credentials = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, "utf-8"));
@@ -150,6 +185,22 @@ async function processOutbox() {
       continue;
     }
     try {
+      // Account actions handled by the running bot itself (a second
+      // login would kick this listener). Tai asked for avatar change
+      // 2026-12-11; queue {"action":"change_avatar","path":"/abs/icon.png"}.
+      if (entry.action === "change_avatar") {
+        await api.changeAccountAvatar(entry.path);
+        appendJsonl(SENT_PATH, {
+          time: new Date().toISOString(),
+          action: "change_avatar",
+          path: entry.path,
+          status: "sent",
+        });
+        console.log(`[outbox] Đã đổi avatar tài khoản: ${entry.path}`);
+        state.processed = i + 1;
+        fs.writeFileSync(OUTBOX_STATE_PATH, JSON.stringify(state), "utf-8");
+        continue;
+      }
       const payload = { msg: entry.msg };
       if (entry.quoteData) payload.quote = entry.quoteData;
       // Optional file attachments: absolute paths on this machine
