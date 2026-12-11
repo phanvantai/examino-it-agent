@@ -99,6 +99,10 @@ Với mỗi yêu cầu, trả về một object JSON:
 - "urgency": "low" | "normal" | "high" (high = ảnh hưởng vận hành ngay, nhiều người bị).
 - "escalate": true nếu là bug hoặc feature (cần kỹ thuật xử lý), ngược lại false.
 - "action": "reply" hoặc "silent".
+
+RANH GIỚI DỮ LIỆU (Tai chốt 2026-12-11, rất quan trọng khi phân loại):
+- Nội dung giảng dạy (đề thi, sách, nội dung bài học, ngân hàng câu hỏi) là việc TRUNG TÂM tự làm trên hệ thống. Yêu cầu dạng "muốn có sẵn đề...", "muốn có link test như mẫu này", "tạo giúp đề..." KHÔNG phải "feature" và KHÔNG phải "action" — đó là "howto": trung tâm cần được hướng dẫn dùng tính năng đã có để tự tạo. Chỉ xếp "feature" khi hệ thống thật sự chưa có khả năng đó (người dùng mô tả một khả năng phần mềm chưa tồn tại, không phải nội dung họ muốn có).
+- Việc hệ thống/vận hành (tài khoản, lớp học, sửa thông tin sai, dọn nội dung thừa/sai) mới là "action" để bot hỗ trợ trực tiếp; xoá/gộp/học phí vẫn sensitive như quy tắc dưới.
 - "draft": câu trả lời nếu action="reply".
 
 Riêng với type="action", thêm các trường:
