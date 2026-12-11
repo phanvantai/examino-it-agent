@@ -152,11 +152,19 @@ async function processOutbox() {
     try {
       const payload = { msg: entry.msg };
       if (entry.quoteData) payload.quote = entry.quoteData;
+      // Optional file attachments: absolute paths on this machine
+      // (zca-js AttachmentSource accepts a path string). Used for
+      // sending guide PDFs into a group (first: Quick Test guide to
+      // BlueSky, 2026-12-11, Tai-approved content).
+      if (Array.isArray(entry.attachments) && entry.attachments.length > 0) {
+        payload.attachments = entry.attachments;
+      }
       await api.sendMessage(payload, entry.groupId, ThreadType.Group);
       appendJsonl(SENT_PATH, {
         time: new Date().toISOString(),
         groupId: entry.groupId,
         msg: entry.msg,
+        attachments: entry.attachments || undefined,
         status: "sent",
       });
       console.log(`[outbox] Đã gửi trả lời vào group ${entry.groupId}: ${String(entry.msg).slice(0, 60)}`);
