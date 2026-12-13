@@ -168,6 +168,27 @@ function readOutboxState() {
   }
 }
 
+/**
+ * Quiet hours (Tai chốt 2026-12-13): không gửi tin nhắn từ 22:00 đến
+ * 07:00 giờ Việt Nam. Tin xếp hàng trong outbox và gửi sau 07:00 theo
+ * đúng thứ tự; bộ não vẫn phân loại/soạn nháp bình thường trong đêm.
+ * Chỉ entry có "force": true mới gửi xuyên giờ yên — dành cho tin
+ * Phoenix soạn được Tai duyệt gấp. Hành động tài khoản (đổi avatar)
+ * không phải tin nhắn nên không bị giữ.
+ */
+function inQuietHours(now = new Date()) {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour: "2-digit",
+      hour12: false,
+    }).format(now)
+  );
+  return hour >= 22 || hour < 7;
+}
+
+let quietHoldLogged = false;
+
 async function processOutbox() {
   if (!fs.existsSync(OUTBOX_PATH)) return;
   const lines = fs
@@ -184,6 +205,15 @@ async function processOutbox() {
       state.processed = i + 1;
       continue;
     }
+    // Quiet hours: hold messages until 07:00, keep queue order.
+    if (!entry.action && !entry.force && inQuietHours()) {
+      if (!quietHoldLogged) {
+        console.log("[outbox] Giờ yên 22:00–07:00: giữ tin nhắn, gửi sau 07:00.");
+        quietHoldLogged = true;
+      }
+      break;
+    }
+    quietHoldLogged = false;
     try {
       // Account actions handled by the running bot itself (a second
       // login would kick this listener). Tai asked for avatar change
