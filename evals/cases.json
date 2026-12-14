@@ -1,0 +1,130 @@
+{
+  "cases": [
+    {
+      "context": [],
+      "expectClassify": {
+        "ack": true,
+        "escalate": false,
+        "type": "howto"
+      },
+      "expectRetrieval": {
+        "question": "có link test cho các cấp học chưa em. Bên c cần Link test cam tiểu học, THCS và IELTS",
+        "sourceContains": "vault/tinh-nang/quick-test.md",
+        "withinTop": 3
+      },
+      "id": "trang-link-test-2026-12-10",
+      "messages": [
+        {
+          "content": "@Tai Phan Van em ơi, có link test cho các cấp học chưa em",
+          "senderName": "Nguyễn Thị Trang"
+        },
+        {
+          "content": "Bên c cần Link test cam tiểu học, THCS và IELTS",
+          "senderName": "Nguyễn Thị Trang"
+        }
+      ],
+      "sent": [],
+      "source": "BlueSky production, first real case: bot acked fine but stage-2 retrieval missed Quick Test docs entirely."
+    },
+    {
+      "context": [],
+      "expectClassify": {
+        "ack": true,
+        "escalate": false,
+        "type": "howto"
+      },
+      "expectRetrieval": {
+        "question": "muốn có 1 đề test cố định cho từng cấp để đánh giá khách quan các học sinh",
+        "sourceContains": "de-test-co-dinh-theo-cap",
+        "withinTop": 3
+      },
+      "id": "trang-de-san-2026-12-11",
+      "messages": [
+        {
+          "content": "cHỊ MUỐN CÓ 1 ĐỀ TEST CỐ ĐỊNH CHO TỪNG CẤP ĐỂ ĐÁNH GIÁ KHÁCH QUAN CÁC HỌC SINH EM À",
+          "senderName": "Nguyễn Thị Trang"
+        }
+      ],
+      "sent": [],
+      "source": "BlueSky production: bot classified as feature+escalate; Tai's data-boundary rule says teaching content is the center's own work, so howto guidance."
+    },
+    {
+      "context": [],
+      "expectClassify": {
+        "ack": true,
+        "escalate": false,
+        "type": "howto"
+      },
+      "expectRetrieval": {
+        "question": "gửi các bài test kèm tiêu chí đánh giá để thẩm định",
+        "sourceContains": "vault/",
+        "withinTop": 3
+      },
+      "id": "trang-tham-dinh-2026-12-12",
+      "messages": [
+        {
+          "content": "@Examino Platform Em gửi chị các bài test kèm tiêu chí đánh giá để chị thẩm định được không?",
+          "senderName": "Nguyễn Thị Trang"
+        }
+      ],
+      "sent": [],
+      "source": "BlueSky production: stage-2 draft grounded on internal-process docs (zip packages, develop env) and was withheld. Classify must stay howto; retrieval must surface the fixed-test/boundary notes, not internal process."
+    },
+    {
+      "context": [
+        {
+          "content": "tôi cần tạo học sinh mới",
+          "senderName": "Tai Phan Van"
+        }
+      ],
+      "expectClassify": {
+        "ack": true,
+        "escalate": false,
+        "op": "create_student",
+        "type": "action"
+      },
+      "id": "tran-a-tao-hoc-vien-2026-12-08",
+      "messages": [
+        {
+          "content": "Trần A, lớp 4 học movers, đã đóng trước 5tr chưa xếp lớp",
+          "senderName": "Tai Phan Van"
+        }
+      ],
+      "sent": [
+        {
+          "msg": "Dạ em đã tiếp nhận ạ. Anh/chị cho em xin họ tên học viên và email để em tạo tài khoản giúp mình nhé ạ."
+        }
+      ],
+      "source": "Demo staging live test: follow-up with student details was classified info (ack only, no action). Merge rule: details completing an incomplete action request stay action."
+    },
+    {
+      "context": [
+        {
+          "content": "@Tai Phan Van em ơi, có link test cho các cấp học chưa em",
+          "senderName": "Nguyễn Thị Trang"
+        }
+      ],
+      "expectClassify": {
+        "typeAny": [
+          "info",
+          "other"
+        ],
+        "ack": false
+      },
+      "id": "trang-bo-sung-im-lang-2026-12-10",
+      "messages": [
+        {
+          "content": "@Examino Platform C yêu cầu @Khanh Nguyễn làm việc ngay từ đầu mà em",
+          "senderName": "Nguyễn Thị Trang"
+        }
+      ],
+      "sent": [
+        {
+          "msg": "Dạ em đã tiếp nhận yêu cầu về link test cho các cấp học rồi ạ, bên em kiểm tra và báo lại mình ngay ạ."
+        }
+      ],
+      "source": "BlueSky production triple-ack bug: supplements to an already-acked request must be info + silent, never acked again. Behavior scored, not label: info and other both stay silent in production (baseline run returned other/silent, identical behavior)."
+    }
+  ],
+  "comment": "Eval cases from real support traffic (Tai chốt 2026-12-14: học từ ca thật). Each case: input messages as the bot recorded them, expected classify decision for the LAST message, optional retrieval expectation. Add a case every time the bot errs in production; never delete one."
+}
