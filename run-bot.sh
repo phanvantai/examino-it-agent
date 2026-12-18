@@ -18,5 +18,14 @@ if ! flock -n 9; then
   exit 0
 fi
 
-echo "$(date -Is) [run-bot] starting bot (pid $$)" >> service.log
-exec node src/index.js >> service.log 2>&1
+# Retry loop (Tai duyệt 2026-12-18): on 2026-12-16 the mini PC
+# rebooted, autostart ran before DNS was ready, login died with
+# ENOTFOUND and the bot stayed down two days. Any exit now restarts
+# after 30s; the flock above still prevents a second supervisor.
+while true; do
+  echo "$(date -Is) [run-bot] starting bot (supervisor pid $$)" >> service.log
+  node src/index.js >> service.log 2>&1
+  code=$?
+  echo "$(date -Is) [run-bot] bot exited (code $code), restarting in 30s" >> service.log
+  sleep 30
+done
