@@ -427,13 +427,30 @@ def retrieve(remote, question):
             weight = 1.5 if chunk["source"].startswith("vault/") else 1.0
             entry["score"] += weight / (60 + rank)
     merged = sorted(fused.values(), key=lambda e: e["score"], reverse=True)
-    candidates = [dict(entry["chunk"], score=round(entry["score"], 4))
-                  for entry in merged[:12]]
+    # Per-source caps (Tai duyệt sửa 2026-12-22): one long note used
+    # to fill 5 of the final 6 slots and crowd out the on-topic
+    # note entirely (eval case trang-de-san, failed both runs).
+    # Cap 3 chunks per source among rerank candidates and 2 in the
+    # final pick, so a strong source still leads but other sources
+    # get seen.
+    candidates, per_source = [], {}
+    for entry in merged:
+        source = entry["chunk"]["source"]
+        if per_source.get(source, 0) >= 3:
+            continue
+        per_source[source] = per_source.get(source, 0) + 1
+        candidates.append(dict(entry["chunk"],
+                               score=round(entry["score"], 4)))
+        if len(candidates) >= 12:
+            break
     candidates = rerank(question, candidates)
-    picked, total = [], 0
+    picked, total, per_source = [], 0, {}
     for chunk in candidates:
         if len(picked) >= 6 or total + len(chunk["text"]) > 14000:
             continue
+        if per_source.get(chunk["source"], 0) >= 2:
+            continue
+        per_source[chunk["source"]] = per_source.get(chunk["source"], 0) + 1
         picked.append(chunk)
         total += len(chunk["text"])
     return {

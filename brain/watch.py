@@ -10,6 +10,7 @@ to watching. Started by brain/run-brain.sh (cron @reboot / by hand).
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -131,11 +132,28 @@ def vault_fresh():
                 return
             log(f"vault fast-forwarded to {remote[:8]}")
             local = remote
+        # Compare against the vaultCommit actually inside the index,
+        # not a state file written at spawn time: on 2026-12-11 the
+        # rebuild died on the embedding free-tier daily quota after
+        # the state file was already marked, so it never retried and
+        # two approved notes stayed unindexed for 11 days (found via
+        # eval retrieval failure, 2026-12-22).
+        indexed = ""
         try:
-            indexed = open(VAULT_INDEXED_PATH, encoding="utf-8").read().strip()
+            with open(f"{AGENT_HOME}/data/doc-index.json",
+                      encoding="utf-8") as handle:
+                head = handle.read(2000)
+            match = re.search(r'"vaultCommit":\s*"([0-9a-f]+)"', head)
+            indexed = match.group(1) if match else ""
         except FileNotFoundError:
-            indexed = ""
+            pass
         if local and local != indexed:
+            running = subprocess.run(
+                ["pgrep", "-f", "brain/build_inde[x].py"],
+                capture_output=True, text=True).stdout.strip()
+            if running:
+                log("index rebuild already running, skipping")
+                return
             with open(f"{AGENT_HOME}/data/build-index.log", "a",
                       encoding="utf-8") as handle:
                 subprocess.Popen(
@@ -143,10 +161,8 @@ def vault_fresh():
                     stdout=handle, stderr=handle, cwd=AGENT_HOME,
                     start_new_session=True,
                 )
-            with open(VAULT_INDEXED_PATH, "w", encoding="utf-8") as handle:
-                handle.write(local + "\n")
-            log(f"vault changed ({local[:8]}); index rebuild started "
-                "in background")
+            log(f"index vaultCommit {indexed[:8] or 'none'} != vault "
+                f"{local[:8]}; index rebuild started in background")
     except Exception as error:  # noqa: BLE001 — vault must never crash the loop
         log(f"vault refresh failed ({error}); using existing copy")
 
