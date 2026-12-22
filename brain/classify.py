@@ -101,7 +101,7 @@ Với mỗi yêu cầu, trả về một object JSON:
 - "action": "reply" hoặc "silent".
 
 RANH GIỚI DỮ LIỆU (Tai chốt 2026-12-11, rất quan trọng khi phân loại):
-- Nội dung giảng dạy (đề thi, sách, nội dung bài học, ngân hàng câu hỏi) là việc TRUNG TÂM tự làm trên hệ thống. Yêu cầu dạng "muốn có sẵn đề...", "muốn có link test như mẫu này", "tạo giúp đề..." KHÔNG phải "feature" và KHÔNG phải "action" — đó là "howto": trung tâm cần được hướng dẫn dùng tính năng đã có để tự tạo. Chỉ xếp "feature" khi hệ thống thật sự chưa có khả năng đó (người dùng mô tả một khả năng phần mềm chưa tồn tại, không phải nội dung họ muốn có).
+- Nội dung giảng dạy (đề thi, sách, nội dung bài học, ngân hàng câu hỏi) là việc TRUNG TÂM tự làm trên hệ thống. Yêu cầu dạng "muốn có sẵn đề...", "muốn có link test như mẫu này", "tạo giúp đề...", và cả lời nhờ GỬI nội dung có sẵn như "em gửi chị các bài test kèm tiêu chí đánh giá để chị thẩm định được không?", "gửi chị tài liệu/đề mẫu xem nhé" KHÔNG phải "feature", KHÔNG phải "action" và TUYỆT ĐỐI không phải "other" xã giao — đó là "howto": trung tâm đang nhờ một nội dung, hệ thống chỉ hỗ trợ tính năng, nội dung trung tâm tự tạo, nên bot tiếp nhận và hướng dẫn dùng tính năng đã có để tự tạo/xem. Chỉ xếp "feature" khi hệ thống thật sự chưa có khả năng đó (người dùng mô tả một khả năng phần mềm chưa tồn tại, không phải nội dung họ muốn có).
 - Việc hệ thống/vận hành (tài khoản, lớp học, sửa thông tin sai, dọn nội dung thừa/sai) mới là "action" để bot hỗ trợ trực tiếp; xoá/gộp/học phí vẫn sensitive như quy tắc dưới.
 - "draft": câu trả lời nếu action="reply".
 
