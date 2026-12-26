@@ -32,6 +32,9 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from messaging import outbox_entries  # noqa: E402
+
 # --- Config ---------------------------------------------------------------
 
 DEEPSEEK_HOST = "api.deepseek.com"
@@ -507,11 +510,9 @@ def post_approved(remote, target_id):
     target = messages.get(target_id)
     if target is None:
         raise SystemExit(f"original message {target_id} not found")
-    remote.append_jsonl(OUTBOX_PATH, [{
-        "groupId": target.get("groupId"),
-        "msg": drafts[-1]["answer"],
-        "quoteData": target.get("rawData"),
-    }])
+    remote.append_jsonl(OUTBOX_PATH, outbox_entries(
+        target.get("groupId"), drafts[-1]["answer"],
+        target.get("rawData")))
     state.setdefault("posted", []).append(target_id)
     remote.write_json(ANSWER_STATE_PATH, state)
     return {"status": "posted", "cliMsgId": target_id}

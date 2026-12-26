@@ -189,6 +189,50 @@ function inQuietHours(now = new Date()) {
 
 let quietHoldLogged = false;
 
+/**
+ * Message-size rule (Tai chốt 2026-12-26): one group message stays
+ * short and human-like; longer text goes out as several small
+ * messages (paragraphs first, then sentences), with a short pause
+ * between them. The brain already splits via brain/messaging.py;
+ * this is the safety net for manually queued outbox entries.
+ */
+const MAX_MESSAGE_CHARS = 320;
+const CHUNK_DELAY_MS = 1200;
+
+function splitMessage(text, limit = MAX_MESSAGE_CHARS) {
+  const chunks = [];
+  for (const raw of String(text ?? "").split(/\n\s*\n/)) {
+    const paragraph = raw.replace(/\s+/g, " ").trim();
+    if (!paragraph) continue;
+    if (paragraph.length <= limit) {
+      chunks.push(paragraph);
+      continue;
+    }
+    let current = "";
+    for (const sentence of paragraph.split(/(?<=[.!?…])\s+/)) {
+      let piece = sentence;
+      while (piece.length > limit) {
+        if (current) { chunks.push(current); current = ""; }
+        let cut = piece.slice(0, limit).lastIndexOf(" ");
+        if (cut <= 0) cut = limit;
+        chunks.push(piece.slice(0, cut).trim());
+        piece = piece.slice(cut).trim();
+      }
+      if (!piece) continue;
+      if (current && current.length + 1 + piece.length > limit) {
+        chunks.push(current);
+        current = piece;
+      } else {
+        current = current ? `${current} ${piece}` : piece;
+      }
+    }
+    if (current) chunks.push(current);
+  }
+  return chunks.length ? chunks : [""];
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function processOutbox() {
   if (!fs.existsSync(OUTBOX_PATH)) return;
   const lines = fs
@@ -231,24 +275,29 @@ async function processOutbox() {
         fs.writeFileSync(OUTBOX_STATE_PATH, JSON.stringify(state), "utf-8");
         continue;
       }
-      const payload = { msg: entry.msg };
-      if (entry.quoteData) payload.quote = entry.quoteData;
-      // Optional file attachments: absolute paths on this machine
-      // (zca-js AttachmentSource accepts a path string). Used for
-      // sending guide PDFs into a group (first: Quick Test guide to
-      // BlueSky, 2026-12-11, Tai-approved content).
-      if (Array.isArray(entry.attachments) && entry.attachments.length > 0) {
-        payload.attachments = entry.attachments;
+      const chunks = splitMessage(entry.msg);
+      for (let c = 0; c < chunks.length; c++) {
+        if (c > 0) await sleep(CHUNK_DELAY_MS);
+        const payload = { msg: chunks[c] };
+        if (c === 0 && entry.quoteData) payload.quote = entry.quoteData;
+        // Optional file attachments: absolute paths on this machine
+        // (zca-js AttachmentSource accepts a path string). Used for
+        // sending guide PDFs into a group (first: Quick Test guide
+        // to BlueSky, 2026-12-11, Tai-approved content).
+        if (c === 0 && Array.isArray(entry.attachments)
+            && entry.attachments.length > 0) {
+          payload.attachments = entry.attachments;
+        }
+        await api.sendMessage(payload, entry.groupId, ThreadType.Group);
+        appendJsonl(SENT_PATH, {
+          time: new Date().toISOString(),
+          groupId: entry.groupId,
+          msg: chunks[c],
+          attachments: c === 0 ? entry.attachments || undefined : undefined,
+          status: "sent",
+        });
       }
-      await api.sendMessage(payload, entry.groupId, ThreadType.Group);
-      appendJsonl(SENT_PATH, {
-        time: new Date().toISOString(),
-        groupId: entry.groupId,
-        msg: entry.msg,
-        attachments: entry.attachments || undefined,
-        status: "sent",
-      });
-      console.log(`[outbox] Đã gửi trả lời vào group ${entry.groupId}: ${String(entry.msg).slice(0, 60)}`);
+      console.log(`[outbox] Đã gửi ${chunks.length} tin vào group ${entry.groupId}: ${String(entry.msg).slice(0, 60)}`);
     } catch (err) {
       appendJsonl(SENT_PATH, {
         time: new Date().toISOString(),

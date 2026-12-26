@@ -37,6 +37,18 @@ Ops (v1 — mirror each center's allowedActions in config/centers.json):
                         the same person, Tai 2026-12-26).
   find_member           params: name            (read-only helper)
 
+Verification (Tai, 2026-12-26): an API success response is not
+proof. Every mutating op re-reads the member list afterwards and
+only reports ok when the record is really there with the expected
+email/roles/name; invite ops also check the email delivery status
+the API returns ("sent" = SMTP accepted it). Results carry
+"verified" details and "fullyVerified"; a partial result (account
+created, email not delivered) is reported as such so the group
+message never claims more than was checked. reset_password cannot
+verify delivery (the public API answers generically by design), so
+it verifies the member and that the center's SMTP is configured
+before sending, and says so in "verified".
+
 Successful results carry a "viewUrl" (the record's page in the center's
 Examino workspace) so the bot can link straight to it. The invite
 acceptance URL/token from the invite response is NEVER propagated —
@@ -171,11 +183,53 @@ class ExaminoClient:
         member = self.unique_member(name)
         if not member.get("email"):
             fail("member has no email", name=member.get("name"))
+        email_state = self.email_configured()
+        if not email_state["configured"]:
+            fail("center email (SMTP) is not configured; "
+                 "reset email would not be delivered",
+                 emailConfigured=False)
         status, _ = self._call(
             "POST", "/api/auth/password-reset/request",
             payload={"email": member["email"]},
         )
-        return status, member
+        return status, member, email_state
+
+    def email_configured(self):
+        """Is the center's SMTP enabled and complete? Read-only;
+        never returns credentials."""
+        try:
+            _, data = self._call(
+                "GET", "/api/notifications/channels/email/settings")
+        except RuntimeError:
+            return {"configured": False, "enabled": False}
+        configured = bool(
+            data.get("enabled") and data.get("host")
+            and data.get("fromEmail") and data.get("passwordConfigured")
+        )
+        return {"configured": configured,
+                "enabled": bool(data.get("enabled"))}
+
+    def member_by_id(self, member_id):
+        for member in self.list_members():
+            if str(member.get("id")) == str(member_id):
+                return member
+        return None
+
+    def verify_invite(self, member_id, email, account_type, roles=None):
+        """Re-read the member list: the invited account must really
+        exist with the expected email, type and staff roles."""
+        found = self.member_by_id(member_id) if member_id else None
+        checks = {
+            "member": found is not None,
+            "email": bool(found) and (found.get("email") or "").lower()
+                     == (email or "").lower(),
+            "accountType": bool(found)
+                           and found.get("accountType") == account_type,
+        }
+        if roles:
+            checks["roles"] = bool(found) and set(roles) <= set(
+                found.get("assignedStaffRoles") or [])
+        return found, checks
 
     def list_classes(self):
         _, data = self._call("GET", "/api/classroom/classes")
@@ -274,10 +328,17 @@ def main():
         elif op == "reset_password":
             if not params.get("name"):
                 fail("reset_password needs params.name")
-            status, member = client.reset_password(params["name"])
+            status, member, email_state = client.reset_password(
+                params["name"])
             print(json.dumps({
                 "ok": True,
                 "status": status,
+                "verified": {
+                    "member": True,
+                    "emailConfigured": email_state["configured"],
+                    "emailDelivery": "unverifiable-generic-api",
+                },
+                "fullyVerified": False,
                 "memberId": member.get("id"),
                 "name": member.get("name"),
                 "email": member.get("email"),
@@ -300,17 +361,27 @@ def main():
                      "with existing staff roles")
             status, result = client.invite(name, email, "STAFF", roles=roles)
             member = result.get("member") or {}
+            delivery = (result.get("delivery") or {}).get("status")
+            found, checks = client.verify_invite(
+                member.get("id"), email, "STAFF", roles=roles)
+            if not all(checks.values()):
+                fail("verification failed after invite_staff",
+                     verified=checks, delivery=delivery,
+                     memberId=member.get("id"))
             print(json.dumps({
                 "ok": True,
                 "status": status,
                 "memberId": member.get("id"),
                 "invited": {
-                    "name": member.get("name") or name,
-                    "email": member.get("email") or email,
+                    "name": found.get("name") or name,
+                    "email": found.get("email") or email,
                     "accountType": "STAFF",
-                    "roles": roles,
+                    "roles": found.get("assignedStaffRoles") or roles,
+                    "memberStatus": found.get("status"),
                 },
-                "delivery": (result.get("delivery") or {}).get("status"),
+                "delivery": delivery,
+                "verified": {**checks, "emailDelivery": delivery},
+                "fullyVerified": delivery == "sent",
                 "viewUrl": client.view_url("STAFF", member.get("id")),
             }, ensure_ascii=False))
         elif op in ("invite_student", "invite_teacher"):
@@ -320,16 +391,27 @@ def main():
             account_type = "STUDENT" if op == "invite_student" else "STAFF"
             status, result = client.invite(name, email, account_type)
             member = result.get("member") or {}
+            delivery = (result.get("delivery") or {}).get("status")
+            roles = ["TEACHER"] if account_type == "STAFF" else None
+            found, checks = client.verify_invite(
+                member.get("id"), email, account_type, roles=roles)
+            if not all(checks.values()):
+                fail("verification failed after invite",
+                     verified=checks, delivery=delivery,
+                     memberId=member.get("id"))
             print(json.dumps({
                 "ok": True,
                 "status": status,
                 "memberId": member.get("id"),
                 "invited": {
-                    "name": member.get("name") or name,
-                    "email": member.get("email") or email,
+                    "name": found.get("name") or name,
+                    "email": found.get("email") or email,
                     "accountType": account_type,
+                    "memberStatus": found.get("status"),
                 },
-                "delivery": (result.get("delivery") or {}).get("status"),
+                "delivery": delivery,
+                "verified": {**checks, "emailDelivery": delivery},
+                "fullyVerified": delivery == "sent",
                 "viewUrl": client.view_url(account_type, member.get("id")),
             }, ensure_ascii=False))
         elif op == "create_student_in_class":
@@ -349,9 +431,15 @@ def main():
                 class_id, name, params.get("email")
             )
             student_id = result.get("studentUserId")
+            found = client.member_by_id(student_id) if student_id else None
+            if not found:
+                fail("verification failed after create_student_in_class",
+                     studentUserId=student_id)
             print(json.dumps({
                 "ok": True,
                 "status": status,
+                "verified": {"member": True},
+                "fullyVerified": True,
                 "studentUserId": student_id,
                 "classId": class_id,
                 "className": class_name,
@@ -364,11 +452,17 @@ def main():
                 fail("create_student needs params.name")
             status, result = client.create_student(name, params.get("email"))
             student_id = result.get("studentUserId")
+            found = client.member_by_id(student_id) if student_id else None
+            if not found:
+                fail("verification failed after create_student",
+                     studentUserId=student_id)
             print(json.dumps({
                 "ok": True,
                 "status": status,
+                "verified": {"member": True},
+                "fullyVerified": True,
                 "studentUserId": student_id,
-                "name": result.get("name") or name,
+                "name": found.get("name") or name,
                 "email": result.get("email"),
                 "studentCode": result.get("studentCode"),
                 "viewUrl": client.view_url("STUDENT", student_id),
@@ -386,8 +480,15 @@ def main():
                     fail("ambiguous member name", candidates=matches)
                 member_id = matches[0]["id"]
             before, after, account_type = client.rename_member(member_id, new_name)
+            found = client.member_by_id(member_id)
+            if not found or found.get("name") != new_name:
+                fail("verification failed after update_member",
+                     memberId=member_id,
+                     foundName=(found or {}).get("name"))
             print(json.dumps({
                 "ok": True,
+                "verified": {"member": True, "name": True},
+                "fullyVerified": True,
                 "memberId": member_id,
                 "before": before,
                 "after": after,

@@ -44,6 +44,9 @@ import unicodedata
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from messaging import outbox_entries  # noqa: E402
+
 # --- Config ---------------------------------------------------------------
 
 DEEPSEEK_HOST = "api.deepseek.com"
@@ -438,10 +441,26 @@ def looks_like_shared_email(email, person_name, center_name=""):
 def action_result_message(pending, result):
     params = pending.get("params") or {}
     if not result.get("ok"):
+        if result.get("emailConfigured") is False:
+            return (
+                "Dạ em đã kiểm tra thì hệ thống email của trung tâm "
+                "chưa được cấu hình đầy đủ nên email chưa gửi đi "
+                "được ạ. Bên em đã ghi nhận để kiểm tra cấu hình "
+                "email và sẽ báo lại mình sớm nhất ạ."
+            )
         return (
             "Dạ em vừa thực hiện yêu cầu nhưng chưa thành công ạ. "
             "Bên em đã ghi nhận để kiểm tra lại và sẽ báo lại mình sớm nhất."
         )
+    # Verification gate (Tai, 2026-12-26): only announce what the
+    # executor actually re-checked. An invite whose activation
+    # email was not delivered is a partial result, not a success.
+    delivery = result.get("delivery")
+    email_not_delivered = (
+        pending.get("op") in ("invite_staff", "invite_student",
+                              "invite_teacher")
+        and delivery != "sent"
+    )
     link = result.get("viewUrl")
     suffix = f"\nMình xem chi tiết tại: {link}" if link else ""
     if pending.get("op") == "reset_password":
@@ -469,6 +488,15 @@ def action_result_message(pending, result):
             )
         return "\n\n".join(paragraphs)
     if pending.get("op") == "invite_staff":
+        if email_not_delivered:
+            return (
+                f"Dạ em đã tạo tài khoản nhân sự riêng cho "
+                f"{params.get('name')} bằng email {params.get('email')} "
+                f"rồi ạ, vai trò giống tài khoản hiện tại. Tuy nhiên "
+                f"email kích hoạt chưa gửi đi được, bên em đang kiểm "
+                f"tra cấu hình email của trung tâm và sẽ gửi lại, "
+                f"mình chờ giúp em nhé ạ.{suffix}"
+            )
         return (
             f"Dạ em đã tạo tài khoản nhân sự riêng cho "
             f"{params.get('name')} bằng email {params.get('email')} "
@@ -477,17 +505,19 @@ def action_result_message(pending, result):
             f"kết trong email để tạo mật khẩu và đăng nhập nhé ạ."
             f"{suffix}"
         )
-    if pending.get("op") == "invite_student":
+    if pending.get("op") in ("invite_student", "invite_teacher"):
+        who = "học viên" if pending["op"] == "invite_student" else "giáo viên"
+        if email_not_delivered:
+            return (
+                f"Dạ em đã tạo tài khoản {who} {params.get('name')} "
+                f"({params.get('email')}) rồi ạ. Tuy nhiên email mời "
+                f"chưa gửi đi được, bên em đang kiểm tra cấu hình "
+                f"email của trung tâm và sẽ gửi lại ạ.{suffix}"
+            )
         return (
-            f"Dạ em đã gửi lời mời cho học viên {params.get('name')} "
-            f"({params.get('email')}) rồi ạ. Học viên sẽ nhận được email mời "
-            f"để đặt mật khẩu và đăng nhập ạ.{suffix}"
-        )
-    if pending.get("op") == "invite_teacher":
-        return (
-            f"Dạ em đã gửi lời mời cho giáo viên {params.get('name')} "
-            f"({params.get('email')}) rồi ạ. Giáo viên sẽ nhận được email mời "
-            f"để đặt mật khẩu và đăng nhập ạ.{suffix}"
+            f"Dạ em đã gửi lời mời cho {who} {params.get('name')} "
+            f"({params.get('email')}) rồi ạ. {who.capitalize()} sẽ nhận "
+            f"được email mời để đặt mật khẩu và đăng nhập ạ.{suffix}"
         )
     if pending.get("op") == "create_student":
         return (
@@ -545,11 +575,11 @@ def process_confirmations(remote, new_messages, pending, dry_run=False):
             "groupId": match.get("groupId"),
         }
         if text in CANCEL_PHRASES:
-            outbox.append({
-                "groupId": match.get("groupId"),
-                "msg": "Dạ em đã huỷ yêu cầu đó rồi ạ. Mình cần gì thêm cứ nhắn em nhé.",
-                "quoteData": match.get("rawData"),
-            })
+            outbox.extend(outbox_entries(
+                match.get("groupId"),
+                "Dạ em đã huỷ yêu cầu đó rồi ạ. Mình cần gì thêm cứ nhắn em nhé.",
+                match.get("rawData"),
+            ))
             log_rows.append({**base_row, "status": "cancelled"})
             events.append({**base_row, "status": "cancelled"})
             continue
@@ -558,16 +588,21 @@ def process_confirmations(remote, new_messages, pending, dry_run=False):
             events.append({**base_row, "status": "would_execute"})
             continue
         result = execute_action(remote, match)
-        outbox.append({
-            "groupId": match.get("groupId"),
-            "msg": action_result_message(match, result),
-            "quoteData": match.get("rawData"),
-        })
-        row = {
-            **base_row,
-            "status": "executed" if result.get("ok") else "failed",
-            "result": result,
-        }
+        outbox.extend(outbox_entries(
+            match.get("groupId"),
+            action_result_message(match, result),
+            match.get("rawData"),
+        ))
+        if not result.get("ok"):
+            status = "failed"
+        elif result.get("fullyVerified") is False and result.get(
+                "delivery") not in (None, "sent"):
+            # Account verified, activation email not delivered:
+            # visible to Tai as partial, never plain success.
+            status = "partial"
+        else:
+            status = "executed"
+        row = {**base_row, "status": status, "result": result}
         log_rows.append(row)
         events.append(row)
 
@@ -627,11 +662,8 @@ def apply_decisions(decisions, new_messages, already_answered, centers, pending)
             if draft is None:
                 continue
 
-        outbox.append({
-            "groupId": target.get("groupId"),
-            "msg": draft,
-            "quoteData": target.get("rawData"),
-        })
+        outbox.extend(outbox_entries(
+            target.get("groupId"), draft, target.get("rawData")))
         answered.add(target_id)
 
     return outbox, decision_rows, escalations, answered, pending
