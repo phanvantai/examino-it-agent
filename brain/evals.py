@@ -37,12 +37,15 @@ RUNS_PATH = AGENT_HOME / "data" / "eval-runs.jsonl"
 
 
 def fake_message(raw, index):
+    raw_data = {"cliMsgId": f"eval-{index}"}
+    if raw.get("mentions"):
+        raw_data["mentions"] = raw["mentions"]
     return {
         "time": "2026-01-01T00:00:00+07:00",
         "senderId": "eval-sender",
         "senderName": raw.get("senderName", "?"),
         "content": raw["content"],
-        "rawData": {"cliMsgId": f"eval-{index}"},
+        "rawData": raw_data,
     }
 
 
@@ -53,6 +56,15 @@ def run_classify(case):
         for s in case.get("sent", [])
     ]
     new = [fake_message(m, 100 + i) for i, m in enumerate(case["messages"])]
+    # Production code guard (Tai, 2026-12-26): messages @-tagging only
+    # other people never reach Flash. Mirror it here so the eval
+    # scores what production would do, not just the prompt.
+    support_ids = classify.load_operators(classify.LocalStore()) | {
+        classify.BOT_SENDER_ID
+    }
+    new = [m for m in new if not classify.tagged_other_only(m, support_ids)]
+    if not new:
+        return {"type": "other", "action": "silent", "escalate": False}, {}
     decisions, usage = classify.ask_deepseek(
         context="\n".join(classify.format_message(m) for m in context) or "(chưa có)",
         sent="\n".join(classify.format_sent(s) for s in sent) or "(chưa gửi câu nào)",

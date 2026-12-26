@@ -105,11 +105,11 @@
         }
       ],
       "expectClassify": {
+        "ack": false,
         "typeAny": [
           "info",
           "other"
-        ],
-        "ack": false
+        ]
       },
       "id": "trang-bo-sung-im-lang-2026-12-10",
       "messages": [
@@ -124,6 +124,56 @@
         }
       ],
       "source": "BlueSky production triple-ack bug: supplements to an already-acked request must be info + silent, never acked again. Behavior scored, not label: info and other both stay silent in production (baseline run returned other/silent, identical behavior)."
+    },
+    {
+      "context": [],
+      "expectClassify": {
+        "ack": false,
+        "escalate": false,
+        "type": "other"
+      },
+      "id": "trang-tag-khanh-2026-12-26",
+      "messages": [
+        {
+          "content": "@Khanh Nguyễn kết quả bài test và đánh giá gửi về đâu à e?",
+          "mentions": [
+            {
+              "len": 13,
+              "pos": 0,
+              "type": 0,
+              "uid": "3463094771160978818"
+            }
+          ],
+          "senderName": "Nguyễn Thị Trang"
+        }
+      ],
+      "sent": [],
+      "source": "BlueSky production 2026-12-26: Trang tagged Khanh Nguyen (center staff), bot acked and drafted a stage-2 answer anyway. Tai: block answering messages that tag someone else."
+    },
+    {
+      "context": [],
+      "expectClassify": {
+        "ack": false,
+        "escalate": false,
+        "type": "other"
+      },
+      "id": "quyet-thang-tag-khanh-2026-12-26",
+      "messages": [
+        {
+          "content": "@Khanh Nguyễn anh chưa có mk",
+          "mentions": [
+            {
+              "len": 13,
+              "pos": 0,
+              "type": 0,
+              "uid": "3463094771160978818"
+            }
+          ],
+          "senderName": "Quyết Thắng"
+        }
+      ],
+      "sent": [],
+      "source": "BlueSky production 2026-12-26: Quyet Thang tagged Khanh Nguyen about his missing password; bot acked as bug and escalated. Same tagged-other block."
     }
   ],
   "comment": "Eval cases from real support traffic (Tai chốt 2026-12-14: học từ ca thật). Each case: input messages as the bot recorded them, expected classify decision for the LAST message, optional retrieval expectation. Add a case every time the bot errs in production; never delete one."

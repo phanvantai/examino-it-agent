@@ -118,6 +118,8 @@ Quy tắc draft riêng cho type="action":
 - Nếu còn thiếu thông tin (missing không rỗng): draft hỏi lại đúng phần còn thiếu, ngắn gọn lịch sự (đây là ngoại lệ duy nhất được hỏi thêm ở giai đoạn 1). Ví dụ: "Dạ để mời học viên, em cần thêm địa chỉ email của học viên ạ. Mình cho em xin email nhé."
 - Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." Với create_student_in_class: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A (không dùng email, đăng nhập bằng mã học sinh) và xếp vào lớp IELTS K2. Mình xác nhận đúng thì em làm ngay ạ." Với create_student: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A trong danh bạ (không dùng email, đăng nhập bằng mã học sinh, chưa xếp lớp). Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
 
+QUY TẮC TAG NGƯỜI KHÁC (Tai chốt 2026-12-26): tin nhắn tag/gọi tên một người cụ thể KHÁC trong group (ví dụ "@Khanh Nguyễn kết quả gửi về đâu à e?", "@Khanh Nguyễn anh chưa có mk") là tin nhắn gửi cho người đó, KHÔNG phải yêu cầu gửi bộ phận hỗ trợ — xếp type="other", action="silent", escalate=false, TUYỆT ĐỐI không ack, không trả lời thay người được tag. Chỉ xử lý khi tin nhắn tag "Examino Platform" hoặc "Tai Phan Van" (đội hỗ trợ), tag @All, hoặc không tag ai cả. Nếu tag cả đội hỗ trợ lẫn người khác thì vẫn xử lý như yêu cầu gửi đội hỗ trợ.
+
 Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
 - GIAI ĐOẠN 1 (ack): mỗi yêu cầu MỚI (bug, howto, feature, action) được trả lời xác nhận tiếp nhận đúng MỘT lần. Tin bổ sung type="info" — tin nhắn chỉ bổ sung ngữ cảnh/chi tiết cho một yêu cầu ĐÃ được tiếp nhận trước đó trong cùng cuộc trò chuyện — thì "silent", TUYỆT ĐỐI không gửi thêm câu xác nhận nữa (người dùng đã biết bên em nhận được rồi; ack lặp lại cho từng tin bổ sung gây phiền và trông như máy móc). Tin xã giao/cảm ơn/chào hỏi (type="other") cũng "silent". Phân biệt quan trọng: nếu tin nhắn mở ra một yêu cầu MỚI khác hẳn yêu cầu đang dở (khác vấn đề) thì phải xếp đúng type của yêu cầu mới (bug/howto/feature/action) để được tiếp nhận — không xếp là "info" chỉ vì cùng một người đang có yêu cầu khác chưa xong.
 - Draft của giai đoạn 1 chỉ làm ĐÚNG một việc: xác nhận đã nhận được thông tin, nêu lại đúng vấn đề cụ thể người dùng nói, và cho biết bên em sẽ kiểm tra rồi báo lại. KHÔNG trả lời chuyên môn, KHÔNG hỏi thêm thông tin, KHÔNG bịa thông tin sản phẩm, KHÔNG hứa thời hạn cụ thể ở bước này — mọi xử lý nội dung thuộc giai đoạn 2 phía sau.
@@ -334,6 +336,28 @@ def load_operators(remote):
         return set()
     registry = json.loads(raw)
     return {str(op.get("senderId")) for op in registry.get("operators", [])}
+
+
+# The bot's own Zalo account ("Examino Platform"). A message that
+# @-tags only other people is addressed to them, not to support:
+# Tai, 2026-12-26 — block answering those entirely (the bot acked
+# Trang's "@Khanh Nguyễn kết quả... gửi về đâu" and Quyết Thắng's
+# "@Khanh Nguyễn anh chưa có mk" in the BlueSky group that morning).
+BOT_SENDER_ID = "622279964075360303"
+
+
+def tagged_other_only(message, support_ids):
+    """True when the message @-tags specific people and none of them
+    is the support team (bot account or an operator). @All counts as
+    addressed to everyone, support included, so it is not blocked."""
+    mentions = (message.get("rawData") or {}).get("mentions") or []
+    if not mentions:
+        return False
+    for mention in mentions:
+        uid = str(mention.get("uid", ""))
+        if uid in support_ids or uid == "-1" or mention.get("type") == 1:
+            return False
+    return True
 
 
 def is_operator_message(message, centers, operators):
@@ -639,6 +663,32 @@ def main():
         else:
             requester_messages.append(message)
 
+    # Messages @-tagging only other people are addressed to them,
+    # not to support (Tai, 2026-12-26): never ack, never answer,
+    # never escalate, never draft. Deterministic code guard before
+    # confirmations and Flash, so no model decision can override it.
+    # They stay in messages.jsonl as conversation context and state
+    # still advances past them; a silent decision row keeps the
+    # block auditable.
+    support_ids = operators | {BOT_SENDER_ID}
+    tagged_other_rows = []
+    addressed_messages = []
+    for message in requester_messages:
+        if tagged_other_only(message, support_ids):
+            tagged_other_rows.append({
+                "cliMsgId": message_id(message),
+                "type": "other",
+                "summary": "Tin nhắn tag người khác trong group, "
+                           "không phải yêu cầu gửi bộ phận hỗ trợ.",
+                "urgency": "low",
+                "escalate": False,
+                "action": "silent",
+                "skipped": "tagged other person — blocked",
+            })
+        else:
+            addressed_messages.append(message)
+    requester_messages = addressed_messages
+
     action_state = load_action_state(remote)
     pending = action_state.get("pending", [])
 
@@ -648,7 +698,8 @@ def main():
         remote, requester_messages, pending, dry_run=args.dry_run
     )
 
-    decisions, decision_rows, escalations = [], [], []
+    decisions, escalations = [], []
+    decision_rows = list(tagged_other_rows)
     answered = set(state.get("answered", []))
     usage = {}
     outbox = list(conf_outbox)
@@ -658,15 +709,17 @@ def main():
             sent="\n".join(format_sent(s) for s in sent) or "(chưa gửi câu nào)",
             new_messages="\n".join(format_message(m, operators) for m in remaining),
         )
-        outbox2, decision_rows, escalations, answered, pending = apply_decisions(
+        outbox2, flash_rows, escalations, answered, pending = apply_decisions(
             decisions, remaining, answered, centers, pending
         )
+        decision_rows.extend(flash_rows)
         outbox.extend(outbox2)
 
     print(json.dumps({
         "status": "dry_run" if args.dry_run else "applied",
         "new_messages": len(new_messages),
         "operator_messages": operator_count,
+        "tagged_other_blocked": len(tagged_other_rows),
         "decisions": decision_rows,
         "queued_replies": len(outbox),
         "escalations": len(escalations),
