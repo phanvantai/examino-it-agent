@@ -37,8 +37,10 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -106,9 +108,10 @@ RANH GIỚI DỮ LIỆU (Tai chốt 2026-12-11, rất quan trọng khi phân lo�
 - "draft": câu trả lời nếu action="reply".
 
 Riêng với type="action", thêm các trường:
-- "op": "invite_student" (tạo tài khoản học viên BẰNG email — hệ thống gửi lời mời để học viên đặt mật khẩu), "create_student" (tạo học viên trong danh bạ CHỈ CẦN họ tên — email tuỳ chọn, không gửi lời mời, không xếp lớp, học viên đăng nhập bằng mã học sinh), "create_student_in_class" (tạo học viên KHÔNG có email và xếp thẳng vào một lớp — chỉ dùng khi người yêu cầu nêu rõ tên lớp), "invite_teacher" (mời giáo viên, luôn cần email), "update_member" (sửa thông tin thành viên, hiện hỗ trợ sửa tên).
-- "params": thông tin trích xuất được từ tin nhắn. invite_student/invite_teacher: {"name": họ tên, "email": email}; create_student: {"name": họ tên, "email": email nếu có nhắc tới}; create_student_in_class: {"name": họ tên, "className": tên lớp}; update_member: {"targetName": tên hiện tại đang sai, "newName": tên đúng cần sửa thành}. Trường nào không có trong tin nhắn thì bỏ qua, không bịa.
-- "missing": mảng các trường bắt buộc còn thiếu. invite_student bắt buộc có name và email hợp lệ; create_student chỉ bắt buộc có name; create_student_in_class bắt buộc có name và className; invite_teacher bắt buộc có name và email; update_member bắt buộc có targetName và newName. Đủ hết thì để mảng rỗng.
+- "op": "reset_password" (gửi email đặt lại mật khẩu về email của tài khoản — dùng khi người dùng báo chưa có mật khẩu, quên mật khẩu hoặc không đăng nhập được vì mật khẩu), "invite_staff" (tạo tài khoản nhân sự riêng bằng email cá nhân, sao chép vai trò từ tài khoản hiện tại của cùng người đó), "invite_student" (tạo tài khoản học viên BẰNG email — hệ thống gửi lời mời để học viên đặt mật khẩu), "create_student" (tạo học viên trong danh bạ CHỈ CẦN họ tên — email tuỳ chọn, không gửi lời mời, không xếp lớp, học viên đăng nhập bằng mã học sinh), "create_student_in_class" (tạo học viên KHÔNG có email và xếp thẳng vào một lớp — chỉ dùng khi người yêu cầu nêu rõ tên lớp), "invite_teacher" (mời giáo viên, luôn cần email), "update_member" (sửa thông tin thành viên, hiện hỗ trợ sửa tên).
+- "params": thông tin trích xuất được từ tin nhắn. reset_password: {"name": họ tên người cần đặt lại mật khẩu — thường là chính người gửi, lấy từ tên người gửi trong tin nhắn}. invite_staff: {"name": họ tên, "email": email cá nhân người dùng gửi, "copyRolesFrom": họ tên của chính người đó để sao chép vai trò hiện tại}. invite_student/invite_teacher: {"name": họ tên, "email": email}; create_student: {"name": họ tên, "email": email nếu có nhắc tới}; create_student_in_class: {"name": họ tên, "className": tên lớp}; update_member: {"targetName": tên hiện tại đang sai, "newName": tên đúng cần sửa thành}. Trường nào không có trong tin nhắn thì bỏ qua, không bịa.
+- "missing": mảng các trường bắt buộc còn thiếu. reset_password bắt buộc có name. invite_staff bắt buộc có name và email hợp lệ. invite_student bắt buộc có name và email hợp lệ; create_student chỉ bắt buộc có name; create_student_in_class bắt buộc có name và className; invite_teacher bắt buộc có name và email; update_member bắt buộc có targetName và newName. Đủ hết thì để mảng rỗng.
+- QUY TẮC MẬT KHẨU (Tai chốt 2026-12-26): người dùng báo "chưa có mật khẩu", "quên mật khẩu", "không đăng nhập được" (vì mật khẩu) là type="action" op="reset_password", KHÔNG phải "bug" và không escalate — bot gửi email đặt lại mật khẩu về email của tài khoản và hướng dẫn người dùng tự bấm "Quên mật khẩu?" ở trang đăng nhập cho những lần sau (nhiệm vụ chính của bot là hướng dẫn dùng hệ thống, hỗ trợ trực tiếp chỉ xử lý case trước mắt). Nếu sau khi bot gợi ý tạo tài khoản riêng bằng email cá nhân mà người dùng gửi một địa chỉ email, đó là type="action" op="invite_staff" cho chính người đó (name = tên người gửi, copyRolesFrom = tên người gửi), KHÔNG xếp là "info".
 - Cách chọn op khi tạo học viên: có email → "invite_student". Không có email nhưng có nêu tên lớp → "create_student_in_class". Còn lại (không email, không lớp, hoặc chưa rõ) → "create_student": chỉ cần họ tên là đủ, TUYỆT ĐỐI không hỏi thêm email hay lớp.
 - QUY TẮC NỐI TIẾP YÊU CẦU ĐANG DỞ (rất quan trọng): nếu trong ngữ cảnh gần đây có một yêu cầu type="action" còn thiếu thông tin (missing không rỗng) chưa hoàn tất, và tin nhắn mới bổ sung chi tiết về ĐÚNG đối tượng đó (ví dụ cho họ tên học viên) thì tin nhắn mới PHẢI là type="action" với op tương ứng và params gộp đủ từ cả hai tin — KHÔNG xếp là type="info". Cách viết tắt kiểu ghi chú (chỉ liệt kê dữ kiện, không có động từ yêu cầu) vẫn tính là bổ sung cho yêu cầu đang dở. Tin nhắn có nhắc tiền đã đóng trước (ví dụ "đã đóng trước 5tr") chỉ là thông tin nền về học viên, KHÔNG phải yêu cầu thao tác học phí — không vì thế mà đặt sensitive hay đổi type; phần tạo học viên vẫn xử lý bình thường.
 - "sensitive": true nếu yêu cầu đụng tới xoá dữ liệu, gộp tài khoản, học phí hoặc tiền. Khi sensitive=true thì đặt luôn "escalate": true — các việc này không thực hiện qua group.
@@ -116,7 +119,7 @@ Riêng với type="action", thêm các trường:
 Quy tắc draft riêng cho type="action":
 - Nếu sensitive=true: draft là câu xác nhận tiếp nhận như giai đoạn 1 thông thường.
 - Nếu còn thiếu thông tin (missing không rỗng): draft hỏi lại đúng phần còn thiếu, ngắn gọn lịch sự (đây là ngoại lệ duy nhất được hỏi thêm ở giai đoạn 1). Ví dụ: "Dạ để mời học viên, em cần thêm địa chỉ email của học viên ạ. Mình cho em xin email nhé."
-- Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." Với create_student_in_class: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A (không dùng email, đăng nhập bằng mã học sinh) và xếp vào lớp IELTS K2. Mình xác nhận đúng thì em làm ngay ạ." Với create_student: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A trong danh bạ (không dùng email, đăng nhập bằng mã học sinh, chưa xếp lớp). Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
+- Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." Với create_student_in_class: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A (không dùng email, đăng nhập bằng mã học sinh) và xếp vào lớp IELTS K2. Mình xác nhận đúng thì em làm ngay ạ." Với reset_password: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Gửi email đặt lại mật khẩu cho tài khoản của [họ tên]. Mình xác nhận đúng thì em gửi ngay ạ." Với invite_staff: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo tài khoản nhân sự riêng cho [họ tên] bằng email [email], vai trò giống tài khoản hiện tại, hệ thống sẽ gửi email kích hoạt về địa chỉ đó. Mình xác nhận đúng thì em làm ngay ạ." Với create_student: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A trong danh bạ (không dùng email, đăng nhập bằng mã học sinh, chưa xếp lớp). Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
 
 QUY TẮC TAG NGƯỜI KHÁC (Tai chốt 2026-12-26): tin nhắn tag/gọi tên một người cụ thể KHÁC trong group (ví dụ "@Khanh Nguyễn kết quả gửi về đâu à e?", "@Khanh Nguyễn anh chưa có mk") là tin nhắn gửi cho người đó, KHÔNG phải yêu cầu gửi bộ phận hỗ trợ — xếp type="other", action="silent", escalate=false, TUYỆT ĐỐI không ack, không trả lời thay người được tag. Chỉ xử lý khi tin nhắn tag "Examino Platform" hoặc "Tai Phan Van" (đội hỗ trợ), tag @All, hoặc không tag ai cả. Nếu tag cả đội hỗ trợ lẫn người khác thì vẫn xử lý như yêu cầu gửi đội hỗ trợ.
 
@@ -399,6 +402,39 @@ def execute_action(remote, pending):
     return {"ok": False, "error": (stderr.strip() or stdout.strip())[:300]}
 
 
+def _plain(text):
+    """Lowercase alphanumeric, diacritics stripped (đ -> d)."""
+    decomposed = unicodedata.normalize("NFD", (text or "").lower())
+    stripped = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9]", "", stripped.replace("đ", "d"))
+
+
+def looks_like_shared_email(email, person_name, center_name=""):
+    """Heuristic (Tai, 2026-12-26): an account email naming the
+    center or a generic mailbox (ngoaingubluesky@...) instead of
+    the person is probably a shared inbox — whoever holds it can
+    use the reset link, so the reply should flag it and offer a
+    separate personal-email account."""
+    local = _plain((email or "").split("@")[0])
+    if not local:
+        return False
+    generic = ("info", "admin", "contact", "support", "hotro",
+               "trungtam", "ngoaingu", "center", "centre", "office",
+               "vanphong", "cskh", "tuyensinh")
+    center_tokens = {
+        _plain(word) for word in (center_name or "").split()
+        if len(_plain(word)) >= 4
+    }
+    if not any(token in local for token in generic) and not any(
+            token in local for token in center_tokens):
+        return False
+    name_tokens = {
+        _plain(word) for word in (person_name or "").split()
+        if len(_plain(word)) >= 3
+    }
+    return not any(token in local for token in name_tokens)
+
+
 def action_result_message(pending, result):
     params = pending.get("params") or {}
     if not result.get("ok"):
@@ -408,6 +444,39 @@ def action_result_message(pending, result):
         )
     link = result.get("viewUrl")
     suffix = f"\nMình xem chi tiết tại: {link}" if link else ""
+    if pending.get("op") == "reset_password":
+        # Flexible reply (Tai, 2026-12-26): handle this case, teach
+        # the self-service path, and flag a shared-looking mailbox.
+        name = result.get("name") or params.get("name") or "mình"
+        email = result.get("email") or ""
+        paragraphs = [
+            f"Dạ bên em đã gửi email đặt lại mật khẩu cho tài khoản "
+            f"của {name} về địa chỉ {email} ạ. Mình kiểm tra hộp thư "
+            f"và bấm vào liên kết trong email để tạo mật khẩu mới "
+            f"nhé, liên kết có hiệu lực 60 phút ạ.",
+            "Nếu liên kết hết hạn, mình có thể tự xử lý bất cứ lúc "
+            "nào bằng cách bấm \"Quên mật khẩu?\" ở trang đăng nhập "
+            "rồi nhập địa chỉ email trên, hệ thống sẽ gửi lại liên "
+            "kết mới ạ.",
+        ]
+        if looks_like_shared_email(email, name, result.get("centerName", "")):
+            paragraphs.append(
+                "Tuy nhiên em thấy địa chỉ này giống hộp thư chung "
+                "của trung tâm — nếu mình muốn tạo tài khoản riêng "
+                "bằng email cá nhân cho tiện và bảo mật hơn, mình cứ "
+                "gửi địa chỉ email vào đây, bên em sẽ tạo tài khoản "
+                "và gửi email kích hoạt giúp mình ạ."
+            )
+        return "\n\n".join(paragraphs)
+    if pending.get("op") == "invite_staff":
+        return (
+            f"Dạ em đã tạo tài khoản nhân sự riêng cho "
+            f"{params.get('name')} bằng email {params.get('email')} "
+            f"rồi ạ, vai trò giống tài khoản hiện tại. Hệ thống đã "
+            f"gửi email kích hoạt về địa chỉ đó, mình bấm vào liên "
+            f"kết trong email để tạo mật khẩu và đăng nhập nhé ạ."
+            f"{suffix}"
+        )
     if pending.get("op") == "invite_student":
         return (
             f"Dạ em đã gửi lời mời cho học viên {params.get('name')} "

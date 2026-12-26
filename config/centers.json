@@ -6,7 +6,9 @@
         "invite_teacher",
         "update_member",
         "create_student_in_class",
-        "create_student"
+        "create_student",
+        "reset_password",
+        "invite_staff"
       ],
       "baseUrl": "https://demo.examino.vn",
       "enabled": true,
@@ -21,7 +23,9 @@
         "invite_teacher",
         "update_member",
         "create_student_in_class",
-        "create_student"
+        "create_student",
+        "reset_password",
+        "invite_staff"
       ],
       "baseUrl": "https://bluesky.edu.vn",
       "enabled": true,
@@ -31,11 +35,11 @@
       "zaloGroupId": "6744896886141054231"
     }
   ],
-  "version": 1,
   "operators": [
     {
-      "senderId": "2814321585867260803",
-      "name": "Tai Phan Van"
+      "name": "Tai Phan Van",
+      "senderId": "2814321585867260803"
     }
-  ]
+  ],
+  "version": 1
 }

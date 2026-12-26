@@ -24,6 +24,17 @@ Ops (v1 — mirror each center's allowedActions in config/centers.json):
                         Examino v0.31.483+): no invitation, no placement,
                         no billing; logs in with a student code.
   update_member         params: newName + (memberId | targetName)
+  reset_password        params: name
+                        — sends the password-reset email to the
+                        member's account email (public Examino API;
+                        the API always answers generically, so the
+                        result only proves the request was accepted,
+                        not that SMTP delivered it).
+  invite_staff          params: name, email, roles | copyRolesFrom
+                        — invites a STAFF account with the given
+                        staff roles, or copies them from an existing
+                        member (separate personal-email account for
+                        the same person, Tai 2026-12-26).
   find_member           params: name            (read-only helper)
 
 Successful results carry a "viewUrl" (the record's page in the center's
@@ -135,14 +146,36 @@ class ExaminoClient:
                     "email": member.get("email"),
                     "accountType": member.get("accountType"),
                     "status": member.get("status"),
+                    "roles": member.get("assignedStaffRoles") or [],
                 })
         return matches
 
-    def invite(self, name, email, account_type):
+    def invite(self, name, email, account_type, roles=None):
         payload = {"name": name, "email": email, "accountType": account_type}
-        payload["staffRoles"] = ["TEACHER"] if account_type == "STAFF" else []
+        if account_type == "STAFF":
+            payload["staffRoles"] = roles or ["TEACHER"]
+        else:
+            payload["staffRoles"] = []
         status, result = self._call("POST", "/api/members/invite", payload=payload)
         return status, result
+
+    def unique_member(self, name):
+        matches = self.find_member(name or "")
+        if not matches:
+            fail("member not found", name=name)
+        if len(matches) > 1:
+            fail("ambiguous member name", candidates=matches)
+        return matches[0]
+
+    def reset_password(self, name):
+        member = self.unique_member(name)
+        if not member.get("email"):
+            fail("member has no email", name=member.get("name"))
+        status, _ = self._call(
+            "POST", "/api/auth/password-reset/request",
+            payload={"email": member["email"]},
+        )
+        return status, member
 
     def list_classes(self):
         _, data = self._call("GET", "/api/classroom/classes")
@@ -238,6 +271,48 @@ def main():
                 {"ok": True, "matches": client.find_member(params.get("name", ""))},
                 ensure_ascii=False,
             ))
+        elif op == "reset_password":
+            if not params.get("name"):
+                fail("reset_password needs params.name")
+            status, member = client.reset_password(params["name"])
+            print(json.dumps({
+                "ok": True,
+                "status": status,
+                "memberId": member.get("id"),
+                "name": member.get("name"),
+                "email": member.get("email"),
+                "accountType": member.get("accountType"),
+                "roles": member.get("roles") or [],
+                "centerName": center.get("name"),
+                "viewUrl": client.view_url(
+                    member.get("accountType"), member.get("id")),
+            }, ensure_ascii=False))
+        elif op == "invite_staff":
+            name, email = params.get("name"), params.get("email")
+            if not name or not email:
+                fail("invite_staff needs params.name and params.email")
+            roles = params.get("roles")
+            if not roles and params.get("copyRolesFrom"):
+                roles = client.unique_member(
+                    params["copyRolesFrom"]).get("roles") or []
+            if not roles:
+                fail("invite_staff needs params.roles or copyRolesFrom "
+                     "with existing staff roles")
+            status, result = client.invite(name, email, "STAFF", roles=roles)
+            member = result.get("member") or {}
+            print(json.dumps({
+                "ok": True,
+                "status": status,
+                "memberId": member.get("id"),
+                "invited": {
+                    "name": member.get("name") or name,
+                    "email": member.get("email") or email,
+                    "accountType": "STAFF",
+                    "roles": roles,
+                },
+                "delivery": (result.get("delivery") or {}).get("status"),
+                "viewUrl": client.view_url("STAFF", member.get("id")),
+            }, ensure_ascii=False))
         elif op in ("invite_student", "invite_teacher"):
             name, email = params.get("name"), params.get("email")
             if not name or not email:

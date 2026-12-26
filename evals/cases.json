@@ -174,6 +174,51 @@
       ],
       "sent": [],
       "source": "BlueSky production 2026-12-26: Quyet Thang tagged Khanh Nguyen about his missing password; bot acked as bug and escalated. Same tagged-other block."
+    },
+    {
+      "context": [],
+      "expectClassify": {
+        "ack": true,
+        "escalate": false,
+        "op": "reset_password",
+        "type": "action"
+      },
+      "id": "quyet-thang-chua-co-mk-2026-12-26",
+      "messages": [
+        {
+          "content": "em ơi anh chưa có mật khẩu đăng nhập tài khoản quản lý",
+          "senderName": "Quyết Thắng"
+        }
+      ],
+      "sent": [],
+      "source": "BlueSky production 2026-12-26 (tagged-other original blocked by guard; direct-request form): bot classified bug+escalate. Tai: password cases are a help-desk action - send reset email, teach forgot-password self-service, flag shared mailbox."
+    },
+    {
+      "context": [
+        {
+          "content": "em ơi anh chưa có mật khẩu đăng nhập tài khoản quản lý",
+          "senderName": "Quyết Thắng"
+        }
+      ],
+      "expectClassify": {
+        "ack": true,
+        "escalate": false,
+        "op": "invite_staff",
+        "type": "action"
+      },
+      "id": "quyet-thang-gui-email-ca-nhan-2026-12-26",
+      "messages": [
+        {
+          "content": "email cá nhân của anh là thang.bui@example.com nhé em",
+          "senderName": "Quyết Thắng"
+        }
+      ],
+      "sent": [
+        {
+          "msg": "Dạ bên em đã gửi email đặt lại mật khẩu về địa chỉ ngoaingubluesky@gmail.com ạ. Tuy nhiên em thấy địa chỉ này giống hộp thư chung của trung tâm — nếu mình muốn tạo tài khoản riêng bằng email cá nhân, mình cứ gửi địa chỉ email vào đây, bên em sẽ tạo tài khoản và gửi email kích hoạt giúp mình ạ."
+        }
+      ],
+      "source": "Follow-up to the 2026-12-26 reset case: user sends a personal email after the separate-account offer; agent must create a staff account copying current roles, not file it as info."
     }
   ],
   "comment": "Eval cases from real support traffic (Tai chốt 2026-12-14: học từ ca thật). Each case: input messages as the bot recorded them, expected classify decision for the LAST message, optional retrieval expectation. Add a case every time the bot errs in production; never delete one."
