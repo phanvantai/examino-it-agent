@@ -139,5 +139,60 @@ class SplitMessageTest(unittest.TestCase):
         self.assertNotIn("quoteData", entries[1])
 
 
+class PendingCancelTest(unittest.TestCase):
+    def _pending(self):
+        return [{
+            "id": "1798264673768", "groupId": "g1", "center": "bluesky",
+            "senderId": "s1", "senderName": "Quyết Thắng",
+            "op": "invite_staff",
+            "params": {"name": "Quyết Thắng",
+                       "email": "thang1987bluesky@gmail.com"},
+        }]
+
+    def test_natural_decline_cancels_pending(self):
+        message = {
+            "content": "anh cảm ơn. tạm thời anh dùng mail trung tâm nhé. "
+                       "anh đã có mk rồi nhé",
+            "groupId": "g1", "senderId": "s1",
+            "rawData": {"cliMsgId": "1798264986953"},
+        }
+        remaining, outbox, logs, events, pending = \
+            classify.process_confirmations(None, [message], self._pending())
+        self.assertEqual(pending, [])
+        self.assertEqual(outbox, [])
+        self.assertEqual(logs[0]["status"], "cancelled_decline")
+
+    def test_decline_from_other_sender_keeps_pending(self):
+        message = {
+            "content": "không cần nữa đâu em",
+            "groupId": "g1", "senderId": "someone-else",
+            "rawData": {"cliMsgId": "1"},
+        }
+        _, _, _, _, pending = classify.process_confirmations(
+            None, [message], self._pending())
+        self.assertEqual(len(pending), 1)
+
+    def test_flash_cancel_pending_flag(self):
+        target = {"groupId": "g1", "senderId": "s1",
+                  "rawData": {"cliMsgId": "9"}}
+        decision = {"cliMsgId": "9", "type": "other", "action": "silent",
+                    "cancelPending": True, "summary": "đổi ý"}
+        *_, pending, cancel_logs = classify.apply_decisions(
+            [decision], [target], set(), {}, self._pending())
+        self.assertEqual(pending, [])
+        self.assertEqual(cancel_logs[0]["status"], "cancelled_decline")
+
+    def test_expired_pending_swept(self):
+        import time as _time
+        old = self._pending()
+        kept, rows = classify.sweep_expired_pending(
+            old, now=_time.time() + 48 * 3600)
+        self.assertEqual(kept, [])
+        self.assertEqual(rows[0]["status"], "expired")
+        kept, rows = classify.sweep_expired_pending(
+            self._pending(), now=1798264673 + 3600)
+        self.assertEqual(len(kept), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

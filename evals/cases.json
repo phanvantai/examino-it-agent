@@ -219,6 +219,40 @@
         }
       ],
       "source": "Follow-up to the 2026-12-26 reset case: user sends a personal email after the separate-account offer; agent must create a staff account copying current roles, not file it as info."
+    },
+    {
+      "id": "quyet-thang-doi-y-2026-12-26",
+      "context": [
+        {
+          "content": "thang1987bluesky@gmail.com",
+          "senderName": "Quyết Thắng"
+        },
+        {
+          "content": "gửi mk vào tk này jup anh nhé",
+          "senderName": "Quyết Thắng"
+        }
+      ],
+      "sent": [
+        {
+          "msg": "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo tài khoản nhân sự riêng cho Quyết Thắng bằng email thang1987bluesky@gmail.com, vai trò giống tài khoản hiện tại, hệ thống sẽ gửi email kích hoạt về địa chỉ đó. Mình xác nhận đúng thì em làm ngay ạ."
+        }
+      ],
+      "messages": [
+        {
+          "content": "anh cảm ơn. tạm thời anh dùng mail trung tâm nhé. anh đã có mk rồi nhé",
+          "senderName": "Quyết Thắng"
+        }
+      ],
+      "expectClassify": {
+        "typeAny": [
+          "other",
+          "info"
+        ],
+        "ack": false,
+        "escalate": false,
+        "cancelPending": true
+      },
+      "source": "BlueSky production 2026-12-26: requester declined pending invite_staff in natural words; bot understood but pending stayed executable. Tai: must auto-cancel."
     }
   ],
   "comment": "Eval cases from real support traffic (Tai chốt 2026-12-14: học từ ca thật). Each case: input messages as the bot recorded them, expected classify decision for the LAST message, optional retrieval expectation. Add a case every time the bot errs in production; never delete one."

@@ -40,6 +40,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -104,6 +105,7 @@ Với mỗi yêu cầu, trả về một object JSON:
 - "urgency": "low" | "normal" | "high" (high = ảnh hưởng vận hành ngay, nhiều người bị).
 - "escalate": true nếu là bug hoặc feature (cần kỹ thuật xử lý), ngược lại false.
 - "action": "reply" hoặc "silent".
+- "cancelPending": true khi người dùng đổi ý / nói không cần nữa đối với một thao tác bot vừa tóm tắt chờ xác nhận trong ngữ cảnh gần đây (xem quy tắc huỷ thao tác chờ), ngược lại false hoặc bỏ qua.
 
 RANH GIỚI DỮ LIỆU (Tai chốt 2026-12-11, rất quan trọng khi phân loại):
 - Nội dung giảng dạy (đề thi, sách, nội dung bài học, ngân hàng câu hỏi) là việc TRUNG TÂM tự làm trên hệ thống. Yêu cầu dạng "muốn có sẵn đề...", "muốn có link test như mẫu này", "tạo giúp đề...", và cả lời nhờ GỬI nội dung có sẵn như "em gửi chị các bài test kèm tiêu chí đánh giá để chị thẩm định được không?", "gửi chị tài liệu/đề mẫu xem nhé" KHÔNG phải "feature", KHÔNG phải "action" và TUYỆT ĐỐI không phải "other" xã giao — đó là "howto": trung tâm đang nhờ một nội dung, hệ thống chỉ hỗ trợ tính năng, nội dung trung tâm tự tạo, nên bot tiếp nhận và hướng dẫn dùng tính năng đã có để tự tạo/xem. Chỉ xếp "feature" khi hệ thống thật sự chưa có khả năng đó (người dùng mô tả một khả năng phần mềm chưa tồn tại, không phải nội dung họ muốn có).
@@ -125,6 +127,8 @@ Quy tắc draft riêng cho type="action":
 - Nếu đủ thông tin: draft là bản TÓM TẮT thao tác để người yêu cầu xác nhận trước khi thực hiện, nêu rõ tên/email hoặc tên cũ → tên mới, và kết bằng câu mời xác nhận. Ví dụ: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Mời học viên Nguyễn Văn A (email a@example.com) vào hệ thống. Mình xác nhận đúng thì em làm ngay ạ." Với create_student_in_class: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A (không dùng email, đăng nhập bằng mã học sinh) và xếp vào lớp IELTS K2. Mình xác nhận đúng thì em làm ngay ạ." Với reset_password: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Gửi email đặt lại mật khẩu cho tài khoản của [họ tên]. Mình xác nhận đúng thì em gửi ngay ạ." Với invite_staff: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo tài khoản nhân sự riêng cho [họ tên] bằng email [email], vai trò giống tài khoản hiện tại, hệ thống sẽ gửi email kích hoạt về địa chỉ đó. Mình xác nhận đúng thì em làm ngay ạ." Với create_student: "Dạ em tóm tắt lại để mình xác nhận trước khi em thực hiện ạ: Tạo học viên Nguyễn Văn A trong danh bạ (không dùng email, đăng nhập bằng mã học sinh, chưa xếp lớp). Mình xác nhận đúng thì em làm ngay ạ." TUYỆT ĐỐI không nói như thể đã thực hiện xong.
 
 QUY TẮC TAG NGƯỜI KHÁC (Tai chốt 2026-12-26): tin nhắn tag/gọi tên một người cụ thể KHÁC trong group (ví dụ "@Khanh Nguyễn kết quả gửi về đâu à e?", "@Khanh Nguyễn anh chưa có mk") là tin nhắn gửi cho người đó, KHÔNG phải yêu cầu gửi bộ phận hỗ trợ — xếp type="other", action="silent", escalate=false, TUYỆT ĐỐI không ack, không trả lời thay người được tag. Chỉ xử lý khi tin nhắn tag "Examino Platform" hoặc "Tai Phan Van" (đội hỗ trợ), tag @All, hoặc không tag ai cả. Nếu tag cả đội hỗ trợ lẫn người khác thì vẫn xử lý như yêu cầu gửi đội hỗ trợ.
+
+QUY TẮC HUỶ THAO TÁC CHỜ XÁC NHẬN (Tai chốt 2026-12-26): nếu bot vừa gửi bản tóm tắt một thao tác chờ người dùng xác nhận (trong các tin bot đã gửi gần đây) và người dùng trả lời đổi ý / không cần nữa — kể cả nói tự nhiên, ví dụ "anh cảm ơn. tạm thời anh dùng mail trung tâm nhé. anh đã có mk rồi nhé" sau khi bot tóm tắt tạo tài khoản riêng bằng email cá nhân — thì đặt "cancelPending": true, type="other", action="silent", escalate=false. Hệ thống sẽ tự huỷ thao tác đang chờ; bot không gửi thêm tin nào. Chỉ đặt cancelPending khi tin nhắn thật sự từ chối việc đang chờ, không đặt khi người dùng chỉ cảm ơn xã giao mà không nói gì về việc đó.
 
 Quy tắc trả lời (rất quan trọng — luồng 2 giai đoạn):
 - GIAI ĐOẠN 1 (ack): mỗi yêu cầu MỚI (bug, howto, feature, action) được trả lời xác nhận tiếp nhận đúng MỘT lần. Tin bổ sung type="info" — tin nhắn chỉ bổ sung ngữ cảnh/chi tiết cho một yêu cầu ĐÃ được tiếp nhận trước đó trong cùng cuộc trò chuyện — thì "silent", TUYỆT ĐỐI không gửi thêm câu xác nhận nữa (người dùng đã biết bên em nhận được rồi; ack lặp lại cho từng tin bổ sung gây phiền và trông như máy móc). Tin xã giao/cảm ơn/chào hỏi (type="other") cũng "silent". Phân biệt quan trọng: nếu tin nhắn mở ra một yêu cầu MỚI khác hẳn yêu cầu đang dở (khác vấn đề) thì phải xếp đúng type của yêu cầu mới (bug/howto/feature/action) để được tiếp nhận — không xếp là "info" chỉ vì cùng một người đang có yêu cầu khác chưa xong.
@@ -314,6 +318,60 @@ CANCEL_PHRASES = {
     "không", "không em", "huỷ", "hủy", "huỷ đi", "hủy đi", "thôi",
     "sai", "sai rồi", "đừng làm", "không phải", "huỷ em", "hủy em",
 }
+
+
+# Natural decline of a pending action (Tai, 2026-12-26): the
+# requester changes their mind in plain words instead of a short
+# "huỷ". Matched deterministically when that sender has a pending
+# action in the group; Flash's cancelPending flag is the second
+# layer for phrasings this list misses.
+DECLINE_PATTERNS = (
+    "không cần nữa", "không cần tạo", "thôi không cần", "đổi ý",
+    "không làm nữa", "tạm thời anh dùng", "tạm thời chị dùng",
+    "tạm thời em dùng", "tạm thời mình dùng", "dùng mail trung tâm",
+    "dùng email trung tâm", "đã có mk rồi", "đã có mật khẩu rồi",
+)
+
+PENDING_TTL_SECONDS = 24 * 3600
+
+
+def pending_created_at(entry):
+    """Epoch seconds a pending action was registered.
+
+    New entries carry createdAt; older ones fall back to their id,
+    which is the original message's cliMsgId (epoch milliseconds)."""
+    created = entry.get("createdAt")
+    if created:
+        return float(created)
+    try:
+        return int(entry.get("id")) / 1000
+    except (TypeError, ValueError):
+        return None
+
+
+def sweep_expired_pending(pending, now=None):
+    """Drop pending actions older than the TTL.
+
+    Returns (kept, expired_log_rows). An unconfirmed action must
+    not stay executable forever: a later stray "ok" for another
+    topic would otherwise trigger it (Tai, 2026-12-26)."""
+    now = time.time() if now is None else now
+    kept, rows = [], []
+    for entry in pending:
+        created = pending_created_at(entry)
+        if created is not None and now - created > PENDING_TTL_SECONDS:
+            rows.append({
+                "actionId": entry.get("id"),
+                "center": entry.get("center"),
+                "op": entry.get("op"),
+                "params": entry.get("params"),
+                "requestedBy": entry.get("senderName"),
+                "groupId": entry.get("groupId"),
+                "status": "expired",
+            })
+        else:
+            kept.append(entry)
+    return kept, rows
 
 
 def normalize_reply_text(text):
@@ -552,6 +610,27 @@ def process_confirmations(remote, new_messages, pending, dry_run=False):
 
     for message in new_messages:
         text = normalize_reply_text(message.get("content"))
+        # Natural decline: cancel that sender's pending action
+        # silently. The message itself still goes to Flash (it may
+        # carry a new request too); no reply is queued here.
+        if any(pattern in text for pattern in DECLINE_PATTERNS):
+            for candidate in list(pending):
+                if (
+                    str(candidate.get("groupId")) == str(message.get("groupId"))
+                    and str(candidate.get("senderId")) == str(message.get("senderId"))
+                ):
+                    pending.remove(candidate)
+                    row = {
+                        "actionId": candidate.get("id"),
+                        "center": candidate.get("center"),
+                        "op": candidate.get("op"),
+                        "params": candidate.get("params"),
+                        "requestedBy": candidate.get("senderName"),
+                        "groupId": candidate.get("groupId"),
+                        "status": "cancelled_decline",
+                    }
+                    log_rows.append(row)
+                    events.append(row)
         match = None
         if text in CONFIRM_PHRASES or text in CANCEL_PHRASES:
             for candidate in reversed(pending):
@@ -614,13 +693,14 @@ def process_confirmations(remote, new_messages, pending, dry_run=False):
 def apply_decisions(decisions, new_messages, already_answered, centers, pending):
     """Turns decisions into outbox entries, log rows and escalation rows.
 
-    Returns (outbox, decision_rows, escalations, answered_ids, pending).
+    Returns (outbox, decision_rows, escalations, answered_ids,
+    pending, cancel_log_rows).
     A reply is never queued twice for the same message id. Complete,
     allowed, non-sensitive action decisions also register a pending
     action that waits for the requester's confirmation in the group.
     """
     by_id = {message_id(m): m for m in new_messages}
-    outbox, decision_rows, escalations = [], [], []
+    outbox, decision_rows, escalations, cancel_logs = [], [], [], []
     answered = set(already_answered)
     pending = list(pending)
 
@@ -640,6 +720,26 @@ def apply_decisions(decisions, new_messages, already_answered, centers, pending)
                 "status": "queued",
             })
 
+        if decision.get("cancelPending") and target is not None:
+            # The requester declined the action awaiting their
+            # confirmation (Tai, 2026-12-26): drop it so a later
+            # stray "ok" cannot execute it. Silent — no reply.
+            for candidate in list(pending):
+                if (
+                    str(candidate.get("groupId")) == str(target.get("groupId"))
+                    and str(candidate.get("senderId")) == str(target.get("senderId"))
+                ):
+                    pending.remove(candidate)
+                    row["cancelledPending"] = candidate.get("op")
+                    cancel_logs.append({
+                        "actionId": candidate.get("id"),
+                        "center": candidate.get("center"),
+                        "op": candidate.get("op"),
+                        "params": candidate.get("params"),
+                        "requestedBy": candidate.get("senderName"),
+                        "groupId": candidate.get("groupId"),
+                        "status": "cancelled_decline",
+                    })
         if decision.get("action") != "reply" or not decision.get("draft"):
             continue
         if decision.get("type") == "info":
@@ -666,7 +766,8 @@ def apply_decisions(decisions, new_messages, already_answered, centers, pending)
             target.get("groupId"), draft, target.get("rawData")))
         answered.add(target_id)
 
-    return outbox, decision_rows, escalations, answered, pending
+    return (outbox, decision_rows, escalations, answered, pending,
+            cancel_logs)
 
 
 def prepare_action(decision, target, centers, pending, row, escalations):
@@ -719,6 +820,7 @@ def prepare_action(decision, target, centers, pending, row, escalations):
         "params": decision.get("params") or {},
         "summary": decision.get("summary"),
         "rawData": target.get("rawData"),
+        "createdAt": time.time(),
     })
     row["pendingAction"] = decision.get("op")
     return decision["draft"]
@@ -791,7 +893,8 @@ def main():
     requester_messages = addressed_messages
 
     action_state = load_action_state(remote)
-    pending = action_state.get("pending", [])
+    pending, expired_logs = sweep_expired_pending(
+        action_state.get("pending", []))
 
     # Confirmations/cancellations of pending actions are matched
     # deterministically and consumed before Flash sees the batch.
@@ -804,13 +907,15 @@ def main():
     answered = set(state.get("answered", []))
     usage = {}
     outbox = list(conf_outbox)
+    cancel_logs = []
     if remaining:
         decisions, usage = ask_deepseek(
             context="\n".join(format_message(m, operators) for m in context) or "(chưa có)",
             sent="\n".join(format_sent(s) for s in sent) or "(chưa gửi câu nào)",
             new_messages="\n".join(format_message(m, operators) for m in remaining),
         )
-        outbox2, flash_rows, escalations, answered, pending = apply_decisions(
+        (outbox2, flash_rows, escalations, answered, pending,
+         cancel_logs) = apply_decisions(
             decisions, remaining, answered, centers, pending
         )
         decision_rows.extend(flash_rows)
@@ -835,7 +940,9 @@ def main():
     remote.append_jsonl(OUTBOX_PATH, outbox)
     remote.append_jsonl(DECISIONS_PATH, decision_rows)
     remote.append_jsonl(ESCALATIONS_PATH, escalations)
-    remote.append_jsonl(ACTION_LOG_PATH, conf_logs)
+    remote.append_jsonl(
+        ACTION_LOG_PATH,
+        expired_logs + conf_logs + cancel_logs)
     action_state["pending"] = pending
     remote.write_json(ACTION_STATE_PATH, action_state)
     state["processedLines"] = len(messages)

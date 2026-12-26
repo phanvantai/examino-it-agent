@@ -90,6 +90,9 @@ def score_classify(case, decision):
         checks["op"] = decision.get("op") == expect["op"]
     if "escalate" in expect:
         checks["escalate"] = bool(decision.get("escalate")) == expect["escalate"]
+    if "cancelPending" in expect:
+        checks["cancelPending"] = bool(
+            decision.get("cancelPending")) == expect["cancelPending"]
     if "ack" in expect:
         # Code guard: info supplements never queue a reply, whatever
         # the model drafted. Score what production would send.
