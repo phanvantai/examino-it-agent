@@ -154,12 +154,15 @@ class PendingCancelTest(unittest.TestCase):
             "content": "anh cảm ơn. tạm thời anh dùng mail trung tâm nhé. "
                        "anh đã có mk rồi nhé",
             "groupId": "g1", "senderId": "s1",
-            "rawData": {"cliMsgId": "1798264986953"},
+            "rawData": {"cliMsgId": "1798264986953", "msgId": "8641"},
         }
         remaining, outbox, logs, events, pending = \
             classify.process_confirmations(None, [message], self._pending())
         self.assertEqual(pending, [])
-        self.assertEqual(outbox, [])
+        # Heart reaction queued instead of silence or a text reply.
+        self.assertEqual(len(outbox), 1)
+        self.assertEqual(outbox[0]["action"], "react")
+        self.assertEqual(outbox[0]["icon"], "/-heart")
         self.assertEqual(logs[0]["status"], "cancelled_decline")
 
     def test_decline_from_other_sender_keeps_pending(self):

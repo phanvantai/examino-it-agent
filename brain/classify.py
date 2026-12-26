@@ -631,6 +631,18 @@ def process_confirmations(remote, new_messages, pending, dry_run=False):
                     }
                     log_rows.append(row)
                     events.append(row)
+                    # Acknowledge like a person (Tai, 2026-12-26):
+                    # heart their message instead of staying silent
+                    # or sending another text.
+                    raw = message.get("rawData") or {}
+                    if raw.get("msgId") and raw.get("cliMsgId"):
+                        outbox.append({
+                            "action": "react",
+                            "icon": "/-heart",
+                            "groupId": message.get("groupId"),
+                            "msgId": str(raw["msgId"]),
+                            "cliMsgId": str(raw["cliMsgId"]),
+                        })
         match = None
         if text in CONFIRM_PHRASES or text in CANCEL_PHRASES:
             for candidate in reversed(pending):
@@ -731,6 +743,15 @@ def apply_decisions(decisions, new_messages, already_answered, centers, pending)
                 ):
                     pending.remove(candidate)
                     row["cancelledPending"] = candidate.get("op")
+                    raw = target.get("rawData") or {}
+                    if raw.get("msgId") and raw.get("cliMsgId"):
+                        outbox.append({
+                            "action": "react",
+                            "icon": "/-heart",
+                            "groupId": target.get("groupId"),
+                            "msgId": str(raw["msgId"]),
+                            "cliMsgId": str(raw["cliMsgId"]),
+                        })
                     cancel_logs.append({
                         "actionId": candidate.get("id"),
                         "center": candidate.get("center"),

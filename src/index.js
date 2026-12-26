@@ -15,7 +15,7 @@
  *   5 giây và gửi thay (kèm trích dẫn).
  * - Kết quả gửi ghi vào data/sent.jsonl.
  */
-import { Zalo, ThreadType } from "zca-js";
+import { Zalo, ThreadType, Reactions } from "zca-js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -250,7 +250,7 @@ async function processOutbox() {
       continue;
     }
     // Quiet hours: hold messages until 07:00, keep queue order.
-    if (!entry.action && !entry.force && inQuietHours()) {
+    if (entry.action !== "change_avatar" && !entry.force && inQuietHours()) {
       if (!quietHoldLogged) {
         console.log("[outbox] Giờ yên 22:00–07:00: giữ tin nhắn, gửi sau 07:00.");
         quietHoldLogged = true;
@@ -271,6 +271,29 @@ async function processOutbox() {
           status: "sent",
         });
         console.log(`[outbox] Đã đổi avatar tài khoản: ${entry.path}`);
+        state.processed = i + 1;
+        fs.writeFileSync(OUTBOX_STATE_PATH, JSON.stringify(state), "utf-8");
+        continue;
+      }
+      // Heart reaction instead of a reply (Tai chốt 2026-12-26):
+      // when a requester declines a pending action, the bot reacts
+      // to their message — human acknowledgement without another
+      // text. Queue {"action":"react","icon":"/-heart","groupId":..,
+      // "msgId":..,"cliMsgId":..}.
+      if (entry.action === "react") {
+        await api.addReaction(entry.icon || Reactions.HEART, {
+          data: { msgId: entry.msgId, cliMsgId: entry.cliMsgId },
+          threadId: entry.groupId,
+          type: ThreadType.Group,
+        });
+        appendJsonl(SENT_PATH, {
+          time: new Date().toISOString(),
+          action: "react",
+          groupId: entry.groupId,
+          cliMsgId: entry.cliMsgId,
+          status: "sent",
+        });
+        console.log(`[outbox] Đã thả tim tin ${entry.cliMsgId} trong group ${entry.groupId}`);
         state.processed = i + 1;
         fs.writeFileSync(OUTBOX_STATE_PATH, JSON.stringify(state), "utf-8");
         continue;
